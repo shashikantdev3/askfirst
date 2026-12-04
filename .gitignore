@@ -35,9 +35,6 @@ htmlcov/
 eval/audio/mixed/
 eval/runs/
 
-# Generated
-policies/pdf/*.pdf
-!policies/pdf/.gitkeep
 
 # Editors and OS
 .vscode/

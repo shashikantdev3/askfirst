@@ -1,0 +1,29 @@
+{
+  "_note": "Synthetic demo data. Larkspur Components and all people here are fictional.",
+  "employees": [
+    {"id": "E101", "name": "Asha Kulkarni", "title": "Maintenance Manager", "location": "Pune plant",
+     "role": "manager", "manager_id": "E201", "approval_limit_inr": 200000,
+     "exception_ceiling_inr": 250000, "exceptions_used_this_quarter": 0},
+    {"id": "E102", "name": "Vikram Rao", "title": "Production Team Lead", "location": "Chennai plant",
+     "role": "team_lead", "manager_id": "E103", "approval_limit_inr": 50000,
+     "exception_ceiling_inr": 62500, "exceptions_used_this_quarter": 1},
+    {"id": "E103", "name": "Meera Iyer", "title": "Production Manager", "location": "Chennai plant",
+     "role": "manager", "manager_id": "E202", "approval_limit_inr": 200000,
+     "exception_ceiling_inr": 250000, "exceptions_used_this_quarter": 2},
+    {"id": "E104", "name": "Daniel Fernandes", "title": "Key Account Manager, EU", "location": "Pune head office",
+     "role": "manager", "manager_id": "E202", "approval_limit_inr": 200000,
+     "exception_ceiling_inr": 250000, "exceptions_used_this_quarter": 0},
+    {"id": "E201", "name": "Ravi Menon", "title": "Director, Operations Pune", "location": "Pune plant",
+     "role": "director", "manager_id": "E301", "approval_limit_inr": 1000000,
+     "exception_ceiling_inr": 1250000, "exceptions_used_this_quarter": 0},
+    {"id": "E202", "name": "Kavita Shah", "title": "Director, Operations Chennai and EU Sales", "location": "Chennai plant",
+     "role": "director", "manager_id": "E301", "approval_limit_inr": 1000000,
+     "exception_ceiling_inr": 1250000, "exceptions_used_this_quarter": 0},
+    {"id": "E301", "name": "Priya Raman", "title": "Chief Financial Officer", "location": "Pune head office",
+     "role": "cfo", "manager_id": null, "approval_limit_inr": 5000000,
+     "exception_ceiling_inr": 5000000, "exceptions_used_this_quarter": 0},
+    {"id": "E302", "name": "Neha Joshi", "title": "Data Protection Officer", "location": "Pune head office",
+     "role": "manager", "manager_id": "E301", "approval_limit_inr": 200000,
+     "exception_ceiling_inr": 250000, "exceptions_used_this_quarter": 0}
+  ]
+}

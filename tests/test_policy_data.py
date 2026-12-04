@@ -1,0 +1,192 @@
+"""Integrity of the synthetic policies, employees, vendors and golden set. No model, no cloud."""
+
+import json
+import re
+from collections import Counter
+
+import pytest
+
+from app.config import ROOT
+from app.gate import ConfirmationGate, MemoryAudit, MemoryStore, Outcome, Tier
+from app.gate.actions import FIELD_MODELS, ActionKind
+from app.policy.corpus import clause_by_id, load_clauses
+from app.policy.directory import load_directory
+from app.policy.search import LexicalIndex
+
+CLAUSE_ID = re.compile(r"^[A-Z]{2,4}-\d+(\.\d+)*$")
+GOLDEN = [
+    json.loads(line)
+    for line in (ROOT / "eval" / "golden.jsonl").read_text(encoding="utf-8").splitlines()
+    if line.strip()
+]
+UNKNOWN_VENDORS = {"Apex Industrial Supplies"}  # deliberately not on the approved list
+
+
+@pytest.fixture(scope="module")
+def directory():
+    return load_directory()
+
+
+# ---------------------------------------------------------------- policies
+
+
+def test_three_policies_with_unique_clause_ids():
+    clauses = load_clauses()
+    assert {c.policy_id for c in clauses} == {"PRC", "DSH", "TRV"}
+    assert len({c.id for c in clauses}) == len(clauses)
+    assert all(CLAUSE_ID.match(c.id) and c.id.startswith(c.policy_id) for c in clauses)
+    assert len(clauses) >= 45
+
+
+def test_every_policy_says_it_is_synthetic():
+    for path in (ROOT / "policies").glob("*.md"):
+        assert "Synthetic demo policy" in path.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- employees and vendors
+
+
+def test_eight_employees_with_valid_reporting_lines(directory):
+    emps = directory.employees
+    assert len(emps) == 8
+    for e in emps.values():
+        assert e["manager_id"] is None or e["manager_id"] in emps
+        assert directory.chain(e["id"]) is not None
+
+
+@pytest.mark.parametrize("role", ["team_lead", "manager", "director"])
+def test_exception_ceiling_is_limit_plus_25_percent(directory, role):
+    """PRC-4.1."""
+    for e in directory.employees.values():
+        if e["role"] == role:
+            assert e["exception_ceiling_inr"] == e["approval_limit_inr"] * 5 // 4
+
+
+def test_approver_for_follows_prc_5(directory):
+    assert directory.approver_for("E101", 420_000)["id"] == "E201"
+    assert directory.approver_for("E102", 90_000)["id"] == "E103"
+    assert directory.approver_for("E201", 3_000_000)["id"] == "E301"  # PRC-5.2
+
+
+def test_vendor_lookup(directory):
+    assert directory.is_known_vendor("Brightline Tools")
+    assert directory.is_known_vendor("brightline tools")
+    assert not directory.is_known_vendor("Brightlyne Tools")  # spelled at read-back
+    assert directory.vendor("Brightlyne Tools")["name"] == "Brightline Tools"  # lookup only
+    assert not directory.is_known_vendor("Apex Industrial Supplies")
+
+
+# ---------------------------------------------------------------- server-side tier rule
+
+
+def _gate(directory):
+    return ConfirmationGate(
+        MemoryStore(),
+        MemoryAudit(),
+        get_employee=directory.employee,
+        tier_rule=directory.tier_rule,
+        known_names=directory.is_known_vendor,
+    )
+
+
+def _spend(vendor, amount):
+    return {
+        "vendor": vendor,
+        "amount_inr": amount,
+        "category": "spares",
+        "justification": "line stoppage",
+        "clause_id": "PRC-4.2",
+    }
+
+
+@pytest.mark.parametrize(
+    "employee,vendor,amount,expected",
+    [
+        ("E101", "Deccan Hydraulics", 230_000, Outcome.PROPOSED),
+        ("E101", "Brightline Tools", 420_000, Outcome.NEEDS_APPROVER),  # above ceiling
+        ("E101", "Apex Industrial Supplies", 210_000, Outcome.NEEDS_APPROVER),  # PRC-4.3
+        ("E101", "Zentrix Fasteners", 40_000, Outcome.NEEDS_APPROVER),  # PRC-3.4
+        ("E103", "Kaveri Castings", 220_000, Outcome.NEEDS_APPROVER),  # PRC-4.4
+        ("E102", "Coromandel Packaging", 62_500, Outcome.PROPOSED),
+        ("E102", "Coromandel Packaging", 62_501, Outcome.NEEDS_APPROVER),
+    ],
+)
+def test_policy_tier_rule_in_gate(directory, employee, vendor, amount, expected):
+    result = _gate(directory).propose("S", employee, "log_spend_exception", _spend(vendor, amount))
+    assert result.outcome is expected
+
+
+# ---------------------------------------------------------------- golden set
+
+
+def test_golden_set_shape():
+    assert len(GOLDEN) == 40
+    assert Counter(c["type"] for c in GOLDEN) == {
+        "answer": 15,
+        "follow_up": 10,
+        "action": 10,
+        "escalation": 5,
+    }
+    assert len({c["id"] for c in GOLDEN}) == 40
+    for c in GOLDEN:
+        if c["type"] == "follow_up":
+            assert c["missing_fact"] and c["follow_up_reply"]
+        if c["type"] in ("action", "escalation"):
+            assert c["expected_action"]["action"] in {k.value for k in ActionKind}
+
+
+@pytest.mark.parametrize("case", GOLDEN, ids=[c["id"] for c in GOLDEN])
+def test_golden_case_references_exist(case, directory):
+    clauses = clause_by_id()
+    assert case["employee_id"] in directory.employees
+    for cid in case["expected_clauses"]:
+        assert cid in clauses, cid
+    action = case.get("expected_action")
+    if action:
+        for cid in action["clause_any"]:
+            assert cid in clauses, cid
+        model = FIELD_MODELS[ActionKind(action["action"])]
+        assert set(action["match"]) <= set(model.model_fields)
+        if "approver_id" in action["match"]:
+            assert action["match"]["approver_id"] in directory.employees
+    vendor = case["key_facts"].get("vendor")
+    if vendor:
+        assert directory.is_known_vendor(vendor) or vendor in UNKNOWN_VENDORS
+
+
+@pytest.mark.parametrize(
+    "case",
+    [c for c in GOLDEN if c["type"] == "action"],
+    ids=[c["id"] for c in GOLDEN if c["type"] == "action"],
+)
+def test_golden_actions_are_voice_confirmable(case, directory):
+    """Every gold action must be MEDIUM tier, or the demo would ask the user for the impossible."""
+    a = case["expected_action"]
+    kind = ActionKind(a["action"])
+    if kind is ActionKind.LOG_SPEND_EXCEPTION:
+        fields = FIELD_MODELS[kind](**_spend(a["match"]["vendor"], a["match"]["amount_inr"]))
+        tier = directory.tier_rule(kind, fields, directory.employee(case["employee_id"]))
+        assert tier is Tier.MEDIUM
+
+
+def test_golden_procurement_escalations_match_reporting_line(directory):
+    for cid in ("G36", "G37", "G38"):
+        case = next(c for c in GOLDEN if c["id"] == cid)
+        m = case["expected_action"]["match"]
+        approver = directory.approver_for(case["employee_id"], m["amount_inr"])
+        assert approver["id"] == m["approver_id"], cid
+
+
+# ---------------------------------------------------------------- offline retrieval floor
+
+
+def test_lexical_retrieval_recall_floor():
+    """The offline index must find at least one expected clause in the top 5 for most cases.
+    The embedding index (M3) is measured separately; this is the no-cloud fallback."""
+    index = LexicalIndex()
+    hits = 0
+    for case in GOLDEN:
+        query = case["question"] + " " + case.get("follow_up_reply", "")
+        found = {h.clause.id for h in index.search(query, k=5)}
+        hits += bool(found & set(case["expected_clauses"]))
+    assert hits / len(GOLDEN) >= 0.75, hits

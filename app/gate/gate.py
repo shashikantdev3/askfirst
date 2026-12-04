@@ -422,6 +422,16 @@ class ConfirmationGate:
             )
         return self._commit(pending, Source.BUTTON, utterance=None)
 
+    def on_button_cancel(self, session_id: str, action_id: str) -> GateResult:
+        """The user's own Cancel click. Cancelling is always allowed; it never commits."""
+        pending = self._current(session_id)
+        if not pending or pending.action_id != action_id:
+            return GateResult(Outcome.NO_PENDING, "Nothing to cancel.")
+        p = self.store.set_state(action_id, PendingState.CANCELLED)
+        self._log("button", Outcome.CANCELLED, session_id=session_id, source=Source.BUTTON,
+                  action_id=action_id)
+        return self._result(Outcome.CANCELLED, "Cancelled with the on-screen button.", p)
+
     # ------------------------------------------------------------------ commit
 
     def _commit(self, pending: PendingAction, source: Source, utterance: str | None) -> GateResult:

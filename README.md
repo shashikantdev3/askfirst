@@ -29,7 +29,7 @@ AskFirst asks before it answers, and asks before it acts.
 |---|---|---|
 | M0 Setup | Repo scaffold, CI, Google Cloud project, spend caps, one test call to Gemini on Vertex AI | In progress: scaffold, CI and `docs/decisions.md` done; cloud project, spend caps and test call pending |
 | M1 Confirmation gate | Gate and action store built and tested with no model at all | Done (in-memory store; Firestore store comes with M4) |
-| M2 Policies and golden set | 3 policies, employees, 40 golden cases | Not started |
+| M2 Policies and golden set | 3 policies, employees, 40 golden cases | Done: 3 policies (51 clauses) with PDFs, 8 employees, 8 vendors, 40 golden cases, integrity tests |
 | M3 Voice loop | Live voice with clause citations and missing-fact follow-ups; 10 golden cases pass by voice | Not started |
 | M4 Actions end to end | Propose, read back, voice confirm, commit, audit log, approver page | Not started |
 | M5 Noise evaluation | Audio set built and run; results table filled in below | Not started |

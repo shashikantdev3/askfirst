@@ -1,0 +1,13 @@
+{
+  "_note": "Synthetic demo data. All vendors here are fictional.",
+  "vendors": [
+    {"id": "V01", "name": "Brightline Tools", "category": "tooling and dies", "status": "approved", "risk": "low"},
+    {"id": "V02", "name": "Kaveri Castings", "category": "castings", "status": "approved", "risk": "low"},
+    {"id": "V03", "name": "Deccan Hydraulics", "category": "hydraulic spares", "status": "approved", "risk": "low"},
+    {"id": "V04", "name": "Sahyadri Logistics", "category": "freight", "status": "approved", "risk": "low"},
+    {"id": "V05", "name": "Nordwind Sensors", "category": "sensors (Germany)", "status": "approved", "risk": "low"},
+    {"id": "V06", "name": "Coromandel Packaging", "category": "packaging", "status": "approved", "risk": "low"},
+    {"id": "V07", "name": "Zentrix Fasteners", "category": "fasteners", "status": "approved", "risk": "high"},
+    {"id": "V08", "name": "Orion Cloudworks", "category": "software subscriptions", "status": "approved", "risk": "low"}
+  ]
+}
