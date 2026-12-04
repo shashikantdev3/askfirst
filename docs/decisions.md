@@ -65,3 +65,36 @@ Rough Live cost per evaluation case (about 20 s user audio, 15 s agent audio, 3 
 - **Transcription biasing**: vendor names, employee names and units go into `custom_vocabulary`. The word "confirm" is deliberately left out, so noise is not nudged towards a confirmation.
 - **Demo guards**: optional access code, sessions-per-hour limit, per-session time limit, `Cache-Control: no-cache` so a redeploy never leaves a stale page.
 - **Offline mode** (`ASKFIRST_MODEL=fake`, the default) runs the full UI with a rule-based fake model; `/say <text>` simulates speech in that mode only. `ASKFIRST_MODEL=selfconfirm` runs a model that tries to confirm its own actions, for the demo's "the model cannot fake it" scene.
+
+## 2026-12-05: Gemini Enterprise channel, grounding service, judging costs
+
+Checked on Google's official pages on 2026-12-05. "Vertex AI Search" is now "Agent Search"; Vertex AI is "Gemini Enterprise Agent Platform"; Agent Engine appears as "Agent Runtime".
+
+| Question | Finding | Source |
+|---|---|---|
+| Register an ADK agent in Gemini Enterprise | GA since 20 Apr 2026. Console: Gemini Enterprise > app > Agents > Add agent > "Custom agent via Agent Runtime" > resource path `projects/P/locations/L/reasoningEngines/ID`. REST alternative on `discoveryengine` v1alpha; no gcloud command found. Needs the Gemini Enterprise Admin role and the Discovery Engine API. | docs.cloud.google.com/gemini/enterprise/docs/register-and-manage-an-adk-agent |
+| Region rule | App and agent locations must match: a `global` app works with any region, a `us` app only with `us-*`. asia-south1 Agent Runtime therefore needs a **global** app. Agent Runtime, Sessions and Memory Bank are offered in asia-south1. | same; .../agent-locations |
+| Editions | "Standard and Plus edition customers can bring their own agents." Business edition docs mention only no-code agents. Registrations use a daily quota (Standard 1 per user per day, Plus 10). | cloud.google.com/gemini-enterprise/faq; .../editions |
+| Trial | 30-day free trials: Business (business.gemini.google, needs a payment method, up to 5 seats in one help page), Standard or Plus from `console.cloud.google.com/freetrial?redirectPath=gemini-enterprise`. Trial licences are tied to one project and one multi-region. | FAQ; support.google.com/g/answer/16547933; .../licenses-faqs |
+| Personal @gmail.com | **Not confirmed either way** for Standard or Plus. Google Identity is the recommended IdP; Workspace connectors reject consumer accounts; Business admins can invite personal accounts. Dev to try the Plus trial with his account and ask at office hours if blocked. | .../configure-identity-provider; support.google.com/g/answer/16547030 |
+| ADK tool confirmation in Gemini Enterprise | ADK documents the confirmation dialog only in the ADK web UI, and lists `VertexAiSessionService` (used on Agent Engine) as not supported. No Gemini Enterprise page says it renders an approve control. **Decision**: in Gemini Enterprise the agent answers, asks for missing facts, prepares actions and escalates; the user confirms on the AskFirst confirm page (`/confirm/<action_id>`), through the same gate. Typed text never commits. | adk.dev/tools-custom/confirmation |
+| A2A | Preview. Not needed. | .../register-and-manage-an-a2a-agent |
+| Agent Engine price | USD 0.085 per vCPU-hour, 0.009 per GiB-hour, idle time between turns not billed; Sessions and Memory Bank storage 0.30 per GiB-month. No free tier found. | cloud.google.com/products/gemini-enterprise-agent-platform/pricing |
+| Gemini Enterprise per-seat price | Only "starts at USD 21 per user per month" found on an official page; per-edition prices not listed. We rely on the trial. | support.google.com/nonprofits/answer/18865829 |
+| Agent Search price | Standard edition search USD 1.50 per 1,000 queries after 10,000 free per month; index storage 10 GiB free; layout parser USD 10 per 1,000 pages (our 5 pages: cents). Locations `global`, `us`, `eu` only, **not asia-south1**. **Cannot be spend-capped** (alerts only). | cloud.google.com/generative-ai-app-builder/pricing; .../locations |
+| Clause-level citations | Chunk mode returns chunks; "bring your own chunks" (Preview) lets us upload one chunk per clause with the clause id as the chunk id. Chunking must be chosen when the data store is created. | .../parse-chunk-documents |
+| Gen AI evaluation service | GA. Computation metrics (tool name and parameter match) cost fractions of a cent; model-based metrics cost the judge model's tokens. Recommended API `vertexai.Client().evals`. US, EU and global only, not asia-south1. | .../evaluation-overview; pricing page |
+| Model Armor | First 2M tokens per month free, then USD 0.10 per million. | cloud.google.com/security-command-center/pricing |
+| Spend caps | Only Gemini API, Agent Platform, Cloud Run and Cloud Run functions can be capped. Agent Search, Firestore, BigQuery and Cloud Storage get alerts only. Caps use list price before credits and are not instant. | docs.cloud.google.com/billing/docs/how-to/budgets-spend-caps |
+
+### Decisions
+
+- **Grounding**: Agent Search data store in `global`, one uploaded chunk per clause (chunk id = clause id), Standard edition, plain search with no generated answer. Expected cost: about zero inside the free 10,000 queries. The in-memory index stays as the offline, test and fallback path. The search runs in `global`, so we do not claim the data stays in India.
+- **Gemini Enterprise app**: `global` location, Agent Runtime in asia-south1, the text root agent on `gemini-3.1-flash-lite`. Depends on Dev getting a Standard or Plus trial on his account (open question above).
+- **Evaluation service** runs in `us-central1` (not available in asia-south1); only synthetic data is sent.
+
+### Cloud Run during judging (estimate from list prices, asia-south1 is Tier 1)
+
+- One warm instance (1 vCPU, 1 GiB, request-based billing) costs about USD 0.43 per idle day, about USD 6 (Rs 510) for 14 days, before the free tier. While a WebSocket is open the instance is billed as active (about USD 0.09 per hour).
+- Gemini Live per judge conversation: **to be measured** at M3 from usage metadata. Until then the Vertex spend cap (Rs 5,000) and the sessions-per-hour limit bound the worst case.
+- Recommendation: min instances 1 only from submission to the end of judging; 0 otherwise.

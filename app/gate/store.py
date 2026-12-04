@@ -65,11 +65,14 @@ class ActionStore(Protocol):
     def get_record(self, reference: str) -> dict[str, Any] | None: ...
     def update_record(self, reference: str, **changes: Any) -> dict[str, Any]: ...
     def records(self, kind: ActionKind | None = None) -> list[dict[str, Any]]: ...
+    def put_record(self, record: dict[str, Any]) -> None: ...
+    def reset(self) -> None: ...
 
 
 class AuditSink(Protocol):
     def append(self, row: dict[str, Any]) -> None: ...
     def rows(self) -> list[dict[str, Any]]: ...
+    def reset(self) -> None: ...
 
 
 REFERENCE_PREFIX = {
@@ -146,6 +149,13 @@ class MemoryStore:
                 if kind is None or r["kind"] == str(kind)
             ]
 
+    def put_record(self, record: dict[str, Any]) -> None:
+        """Seed data only. Moves the reference counter past the seeded number."""
+        with self._lock:
+            prefix, _, number = record["reference"].partition("-")
+            self._records[record["reference"]] = copy.deepcopy(record)
+            self._counters[prefix] = max(self._counters[prefix], int(number))
+
     def reset(self) -> None:
         with self._lock:
             self._pending.clear()
@@ -170,3 +180,14 @@ class MemoryAudit:
     def reset(self) -> None:
         with self._lock:
             self._rows.clear()
+
+
+def pending_from_dict(d: dict[str, Any]) -> PendingAction:
+    return PendingAction(
+        **{
+            **d,
+            "kind": ActionKind(d["kind"]),
+            "tier": Tier(d["tier"]),
+            "state": PendingState(d["state"]),
+        }
+    )

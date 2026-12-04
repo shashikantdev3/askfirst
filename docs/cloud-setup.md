@@ -20,7 +20,7 @@ Billing > Budgets & alerts > Create budget. For each row below: scope this proje
 
 Together the caps are Rs 6,500, below the credit. If the cap screen also offers Cloud Text-to-Speech, add Rs 300 (our use should stay in the free tier).
 
-Firestore, BigQuery and Cloud Storage cannot be capped; our use is tiny.
+Firestore, BigQuery, Cloud Storage and Agent Search (Discovery Engine) cannot be capped; our use is tiny. Agent Search stays inside its free 10,000 queries a month.
 
 ## 3. Credit scope
 
@@ -28,7 +28,7 @@ Billing > Credits > expand the hackathon credit row. Send the list of services i
 
 ## 4. APIs to enable
 
-APIs & Services > Enable: Vertex AI API (`aiplatform.googleapis.com`), Cloud Run Admin API, Cloud Build API, Artifact Registry API, Cloud Firestore API, BigQuery API, Cloud Text-to-Speech API.
+APIs & Services > Enable: Vertex AI API (`aiplatform.googleapis.com`), Discovery Engine API (Agent Search and Gemini Enterprise), Cloud Run Admin API, Cloud Build API, Artifact Registry API, Cloud Firestore API, BigQuery API, Cloud Text-to-Speech API.
 
 ## 5. Firestore
 
@@ -59,3 +59,10 @@ gcloud config set project <project-id>
 ## 7. First test call (agent does this after steps 1 to 6)
 
 One short text call to `gemini-3.8-live` in `asia-south1`, then one 5-second audio round trip. Estimated cost: well under Rs 5.
+
+## 8. Gemini Enterprise trial (for the Gemini Enterprise scene)
+
+1. Open `console.cloud.google.com/freetrial?redirectPath=gemini-enterprise` signed in with the account that owns the project. Choose the **Plus** (or Standard) 30-day trial for this project, location **global**. Business edition is not enough: only Standard and Plus can add custom ADK agents.
+2. Tell me what happens. If it refuses a personal @gmail.com account or asks for a Workspace or Cloud Identity organisation, stop and ask at the hackathon office hours: "Can a personal Google account start a Gemini Enterprise Standard or Plus trial and register a custom ADK agent on Agent Runtime?"
+3. If it works: give your own account a licence and the Gemini Enterprise Admin and User roles. I will deploy the agent to Agent Runtime; you add it in the console under Agents > Add agent > Custom agent via Agent Runtime, with the resource path I give you.
+4. The trial lasts 30 days. Start it no earlier than needed, so it covers judging.

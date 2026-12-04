@@ -190,3 +190,15 @@ def test_lexical_retrieval_recall_floor():
         found = {h.clause.id for h in index.search(query, k=5)}
         hits += bool(found & set(case["expected_clauses"]))
     assert hits / len(GOLDEN) >= 0.75, hits
+
+
+@pytest.mark.parametrize(
+    "case",
+    [c for c in GOLDEN if c["type"] == "follow_up"],
+    ids=[c["id"] for c in GOLDEN if c["type"] == "follow_up"],
+)
+def test_missing_fact_is_flagged_by_the_expected_clauses(case):
+    """For every follow-up case, the rule that decides it names the fact the user left out."""
+    from app.policy.facts import facts_for
+
+    assert case["missing_fact"] in facts_for(case["expected_clauses"]), case["id"]

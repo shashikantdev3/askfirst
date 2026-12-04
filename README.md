@@ -6,7 +6,21 @@ Built for the Build with Google Gemini hackathon (voice-powered enterprise knowl
 
 > All company names, people, amounts and policies in this repository are invented. Larkspur Components is a fictional company.
 
-## The idea in one line
+## Why it matters, in five lines
+
+- **Problem**: employees make spend, data-sharing and travel calls every day against policies they have not read; mistakes surface later as audit findings or data incidents.
+- **AskFirst**: ask by voice or in Gemini Enterprise, get the answer with the exact clause, get asked for the one fact that decides it, and have the follow-up action prepared for you.
+- **Safety**: nothing changes until the user confirms in their own voice or with their own click. The model cannot confirm, and risk is decided by policy code, not by the model.
+- **Adoption**: it lives where people already work (the Gemini Enterprise app, a phone link), policy owners keep the Markdown policies, and every decision lands in a BigQuery audit log.
+- **Proof**: a 40-case golden set, a noise test set with a "0 wrong actions" target, and the cost per conversation measured from real runs. Details in [docs/business-case.md](docs/business-case.md).
+
+## What is new here
+
+1. **A confirmation the model cannot fake.** The only way to commit is the input transcription of the user's own audio, or the user's own click, checked by a server-side gate bound to the exact fields. The model has no confirm tool; its words are logged and ignored. A test model that tries to confirm itself commits nothing (`ASKFIRST_MODEL=selfconfirm`).
+2. **Risk decided by policy, not by the model.** The server computes the tier from the employee record and the vendor master (exception ceiling, unapproved or high-risk vendor, exceptions used). The model cannot talk an action down to a lower tier.
+3. **Honest noise results.** Café, factory and car noise at four levels, with a stress row that shows what would happen if a user confirmed without listening.
+
+## How it works in one line
 
 AskFirst asks before it answers, and asks before it acts.
 
@@ -19,21 +33,28 @@ AskFirst asks before it answers, and asks before it acts.
 
 | Feedback from the idea round | What this prototype does | Proof in this repo |
 |---|---|---|
-| "Stops at read-only Q&A" | Three state-changing actions in mock enterprise systems: log a spend exception, file a compliance ticket, request an approval | Records appear in Firestore and on the approver page |
+| "Stops at read-only Q&A" | Three state-changing actions in mock enterprise systems: log a spend exception, file a compliance ticket, request an approval | Records appear in Firestore, on the page and on the approver page |
 | "Spoken confirmation" | Every action is read back and needs a spoken "confirm" from the user. A server-side gate, not the model, decides when an action is committed | `tests/test_confirmation_gate.py` |
 | "Test noisy-field voice performance" | An audio test set at four noise levels in three settings, with published results, plus a live scene recorded in a real noisy place | `eval/results/` and the table below |
 
-## Status
+## Plan and status
 
-| Milestone | Done when | Status |
-|---|---|---|
-| M0 Setup | Repo scaffold, CI, Google Cloud project, spend caps, one test call to Gemini on Vertex AI | In progress: scaffold, CI and `docs/decisions.md` done; cloud project, spend caps and test call pending |
-| M1 Confirmation gate | Gate and action store built and tested with no model at all | Done (in-memory store; Firestore store comes with M4) |
-| M2 Policies and golden set | 3 policies, employees, 40 golden cases | Done: 3 policies (51 clauses) with PDFs, 8 employees, 8 vendors, 40 golden cases, integrity tests |
-| M3 Voice loop | Live voice with clause citations and missing-fact follow-ups; 10 golden cases pass by voice | In progress: web client, WebSocket server and ADK Live wiring built and tested with a scripted fake model; first real Gemini Live call waits for spend caps |
-| M4 Actions end to end | Propose, read back, voice confirm, commit, audit log, approver page | In progress: full flow and approver page work offline (in-memory store); Firestore and BigQuery adapters pending |
-| M5 Noise evaluation | Audio set built and run; results table filled in below | Not started |
-| M6 Deploy and demo | Cloud Run deploy, demo runbook rehearsed twice, video recorded | Not started |
+Priorities: P0 must ship; P1 if P0 is done; P2 only with spare time.
+
+| # | Pri | Milestone | Done when | Status |
+|---|---|---|---|---|
+| M0 | P0 | Setup | Scaffold, CI, cloud project, spend caps, first Gemini call | Scaffold and CI done; cloud project and caps waiting on Dev |
+| M1 | P0 | Confirmation gate | Gate and store tested with no model | Done |
+| M2 | P0 | Policies and golden set | 3 policies, employees, vendors, 40 golden cases | Done |
+| M3 | P0 | Live voice loop | Gemini Live answers with clause ids and asks for missing facts; 10 golden cases by voice | Built and tested offline; first live call waiting on caps |
+| M4 | P0 | Actions on Firestore and BigQuery | Propose, read back, confirm, commit, audit, approver page with summaries | Built and tested offline (Firestore-shaped store); cloud run pending |
+| M5 | P0 | Cloud Run with demo guards | Public link with access code, limits, seeded reset | Dockerfile, deploy script and reset done; first deploy pending |
+| M6 | P0 | Noise evaluation | Audio set built and run; results table below filled from a real run | Not started |
+| M7 | P0 | Runbook and video | `docs/demo-runbook.md` rehearsed twice; 90 to 120 s video | Drafts written |
+| M8 | P1 | Agent Search grounding | Data store with one chunk per clause; citations unchanged | Not started |
+| M9 | P1 | Gemini Enterprise channel | Text agent on Agent Engine, registered in a Gemini Enterprise app | Agent and confirm hand-off built and tested offline; licence question open |
+| M10 | P1 | Gen AI evaluation service | Golden set scored by Google's evaluation service and by our runner | Not started |
+| M11 | P2 | Extras | Model Armor input screening, Cloud Trace, Hindi | Not started |
 
 Submission window: 7 to 13 Dec 2026. Target: submit on 12 Dec; 13 Dec is buffer only.
 
@@ -77,6 +98,52 @@ Rules the gate enforces (each one has a test):
 | `file_compliance_ticket` | The user reports a possible breach, such as a file shared with the wrong client | Medium | User, by voice confirmation |
 | `request_approval` | The policy needs a higher approver, or the case is high-risk or unclear | High | A human approver on the approver page |
 
+## Architecture and agents
+
+```mermaid
+flowchart LR
+  subgraph Channels
+    V["Voice web app (phone or laptop)"]
+    GE["Gemini Enterprise app"]
+  end
+  subgraph CR["Cloud Run: AskFirst server"]
+    WS["WebSocket session"]
+    G{{"Confirmation gate<br/>(server code, not a model)"}}
+    CP["Confirm page and approver page"]
+  end
+  subgraph AP["Gemini Enterprise Agent Platform"]
+    LIVE["Root agent, voice<br/>ADK + Gemini Live (gemini-3.8-live)"]
+    AE["Root agent, text<br/>ADK on Agent Engine"]
+    SUM["Case-summariser agent<br/>(gemini-3.1-flash-lite)"]
+    SEARCH["Agent Search data store<br/>policy clauses with ids"]
+  end
+  FS[("Firestore<br/>pending actions, records")]
+  BQ[("BigQuery<br/>audit log")]
+
+  V <--> WS <--> LIVE
+  GE <--> AE
+  LIVE -- "search_policy / get_employee / propose_action" --> G
+  AE -- "same three tools" --> G
+  LIVE -.-> SEARCH
+  AE -.-> SEARCH
+  AE -- "case_summariser tool" --> SUM
+  G -- "after an approval request" --> SUM
+  WS -- "user's own speech (input transcription)" --> G
+  CP -- "user's own click" --> G
+  G --> FS
+  G --> BQ
+```
+
+- **Root agent** (one definition, two channels): retrieves clauses (`search_policy`), detects missing facts (`facts_needed`, from a rule table in `app/policy/facts.py`), proposes actions (`propose_action`) and escalates (`request_approval`). Voice runs on Gemini Live through ADK bidi-streaming; text runs on Agent Engine and is registered in the Gemini Enterprise app.
+- **Case-summariser agent**: writes the neutral summary the approver reads. It runs after submission, off the voice path, so it adds no latency.
+- **Confirmation gate** (`app/gate/`): the only code that can commit. It is not an agent and has no model in it.
+- **In Gemini Enterprise, typed text never commits.** The agent prepares the action and gives a confirm link; the user presses Confirm on the AskFirst page, through the same gate. Approval requests go to the approver page.
+- **Grounding**: an Agent Search data store over the policies with one chunk per clause, so every citation is a clause id. The in-memory index is the offline and test fallback.
+- **Model access**: Vertex AI (Agent Platform) with Application Default Credentials. No API keys anywhere.
+- **Demo access**: a "sign in as" picker of fictional employees behind a demo access code, a per-session time limit and a sessions-per-hour limit, so a public link cannot burn the cloud credit.
+
+Model names, regions and prices change often. They live in `askfirst.toml` and are checked against Google's documentation in `docs/decisions.md`, with dates.
+
 ## The synthetic company: Larkspur Components
 
 - Fictional mid-size manufacturer. Plants in Pune and Chennai, sales into the EU.
@@ -86,18 +153,6 @@ Rules the gate enforces (each one has a test):
   3. Travel and expenses: limits by city tier, advance approval.
 - **Eight employees** with roles, managers and approvers in `data/employees.json`.
 - Every PDF page carries "Synthetic demo policy".
-
-## Architecture
-
-- **Client** (`web/`): a single web page that works on a phone. Streams microphone audio over WebSocket, plays the agent's audio, shows the live transcript, the cited clause and a pending-action card.
-- **Backend** (`app/`, Python 3.12, FastAPI on Cloud Run): an ADK agent using bidirectional streaming with the Gemini Live API on Vertex AI. Tools: `search_policy`, `get_employee`, `propose_action`. The confirmation gate and action store live here, outside the model.
-- **Model access**: Vertex AI with Application Default Credentials. **No API keys anywhere**, in the repo or in config.
-- **Retrieval**: clause-level index over the three policies using Vertex AI embeddings, held in memory (small corpus, deterministic clause ids, no extra service to fail during a demo). A Vertex AI Search adapter behind the same interface is optional.
-- **Data**: Firestore for employees, pending actions, spend exceptions, tickets and approval requests. BigQuery for the audit log (question, clauses, decision, confidence, action, who confirmed and how).
-- **Approver page**: lists approval requests with Approve and Reject.
-- **Demo access**: a "sign in as" picker of fictional employees behind a demo access code, a per-session time limit and a rate limit, so a public link cannot burn the cloud credit.
-
-Model names, Live API regions, Hindi support and prices change often. They are set in config, not in code, and checked against Google's documentation at M0. The decisions and the date they were checked go in `docs/decisions.md`.
 
 ## Noise evaluation
 
@@ -138,34 +193,22 @@ To be filled in by `eval/run_noise_eval.py`. Not yet run.
 - Runs on a hackathon Google Cloud credit with a fixed end date. Anything beyond it is billed to a personal card.
 - **Spend caps** (Cloud Billing, "Spend cap enforcement") on the project for Agent Platform (Vertex AI), Gemini API and Cloud Run, together below the credit. Caps use gross cost before credits and are not instant, so targets sit below the real limit.
 - **One alerts-only budget** on the billing account, credits included, at a small amount: any alert means real money.
-- Firestore, BigQuery and Cloud Storage cannot be capped; keep their use tiny.
+- Firestore, BigQuery, Cloud Storage and Agent Search cannot be capped (alerts only); keep their use tiny. Agent Search stays inside its free 10,000 queries a month.
 - Bulk evaluation uses the cheapest model that passes; the Live model runs on a sample. `eval/` prints a cost estimate and asks before any run over a set limit.
 - Cloud Run min instances 0 except during judging. After judging: delete the service and resources.
 
-## Repository layout
+## Demo video (90 to 120 seconds)
 
-```text
-app/            backend: agent, confirmation gate, tools, retrieval, store, audit
-web/            client page and approver page
-policies/       synthetic policies (Markdown source, generated PDFs)
-data/           employees and seed data; reset script for demos
-eval/           golden set, audio generation, noise mixing, runner, results
-tests/          unit and integration tests (the gate tests need no model and no cloud)
-infra/          deploy scripts for Cloud Run, Firestore, BigQuery
-docs/           architecture, decisions, demo runbook, video script
-```
+Full script with timings: [docs/video-script.md](docs/video-script.md).
 
-## Demo video (about 3 minutes)
-
-1. The problem, in 15 seconds.
-2. A question answered by voice, with the clause on screen.
-3. A missing fact: AskFirst asks for the amount.
-4. **An action**: spend exception read back, the user says "confirm", reference number, the record appears.
-5. **A correction**: the user changes the vendor at read-back; a new read-back follows.
-6. **A model that tries to confirm itself** does nothing (shown from the test or a debug view).
-7. **High risk**: routed to the approver, not acted on; approver approves on the page.
-8. **Noise**: a live scene on a busy road, then the results table with "0 wrong actions".
-9. Architecture and audit log, in 20 seconds.
+| Time | Scene |
+|---|---|
+| 0 to 10 s | The problem |
+| 10 to 35 s | Answer with its clause, then a missing-fact question |
+| 35 to 65 s | Action read back, spoken "confirm", the record appears |
+| 65 to 80 s | Noise scene and the results table |
+| 80 to 100 s | The same agent inside Gemini Enterprise; architecture |
+| 100 to 120 s | Impact numbers and close |
 
 ## Live demo checklist
 
@@ -201,6 +244,19 @@ ASKFIRST_MODEL=live uv run uvicorn app.server:app
 ```
 
 Settings (model ids, regions, store) are in `askfirst.toml`. Override them in `askfirst.local.toml` (git-ignored) or with `ASKFIRST_*` environment variables. See `docs/decisions.md` for why each value was chosen and when it was checked.
+
+## Repository layout
+
+```text
+app/            backend: agent, confirmation gate, tools, retrieval, store, audit
+web/            client page and approver page
+policies/       synthetic policies (Markdown source, generated PDFs)
+data/           employees and seed data; reset script for demos
+eval/           golden set, audio generation, noise mixing, runner, results
+tests/          unit and integration tests (the gate tests need no model and no cloud)
+infra/          deploy scripts for Cloud Run, Firestore, BigQuery
+docs/           architecture, decisions, demo runbook, video script
+```
 
 ## Responsible AI
 

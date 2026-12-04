@@ -80,6 +80,7 @@ class LiveSession:
         link_factory: LinkFactory,
         emit: Emit,
         emit_audio: EmitAudio,
+        after_commit: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.session_id = session_id
         self.employee_id = employee_id
@@ -89,6 +90,7 @@ class LiveSession:
         self.link_factory = link_factory
         self.emit = emit
         self.emit_audio = emit_audio
+        self.after_commit = after_commit
         self.ctx = SessionContext(session_id=session_id, employee_id=employee_id)
         self.toolbox = ToolBox(
             gate=gate,
@@ -356,6 +358,8 @@ class LiveSession:
         if result.pending:
             event["pending"] = self._card(self.gate.store.get_pending(result.action_id))
         if result.reference:
+            if result.committed and self.after_commit:
+                await self.after_commit(self.gate.store.get_record(result.reference))
             event["record"] = self.gate.store.get_record(result.reference)
         await self.emit(event)
         if result.outcome in TELL_MODEL:

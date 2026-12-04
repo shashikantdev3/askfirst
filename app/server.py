@@ -26,6 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from app.agents.summariser import TemplateSummariser, build_case
 from app.config import ROOT, Settings, load_settings
 from app.gate import ConfirmationGate, MemoryAudit, MemoryStore
 from app.gate.actions import ActionKind
@@ -34,6 +35,7 @@ from app.live.session import LiveSession
 from app.policy.corpus import clause_by_id
 from app.policy.directory import Directory, load_directory
 from app.policy.search import ClauseIndex, LexicalIndex
+from app.store.seed import reset_and_seed
 
 log = logging.getLogger("askfirst")
 WEB = ROOT / "web"
@@ -49,8 +51,41 @@ class Runtime:
     index: ClauseIndex
     link_factory: LinkFactory
     model_mode: str
+    summariser: Any = None
     session_starts: deque = field(default_factory=deque)
     active: dict[str, LiveSession] = field(default_factory=dict)
+    background: set = field(default_factory=set)
+
+    def case_for(self, record: dict[str, Any]) -> dict[str, Any]:
+        clauses = clause_by_id()
+        cited = [clauses[c].to_dict() for c in [record["fields"].get("clause_id")] if c in clauses]
+        text = json.dumps(record["fields"]).lower()
+        names = [v for v in self.directory.vendors if v.lower() in text]
+        vendor = self.directory.vendor_exact(names[0]) if names else None
+        return build_case(record, self.directory.employee(record["employee_id"]), cited, vendor)
+
+    async def after_commit(self, record: dict[str, Any]) -> None:
+        """Approval requests get a summary: the template at once, then the summariser agent."""
+        if record.get("kind") != "request_approval":
+            return
+        case = self.case_for(record)
+        quick = await TemplateSummariser().summarise(case)
+        self.store.update_record(record["reference"], summary=quick, summary_by="template")
+        if self.summariser is None:
+            return
+
+        async def better() -> None:
+            try:
+                text = await self.summariser.summarise(case)
+                self.store.update_record(
+                    record["reference"], summary=text, summary_by=self.summariser.name
+                )
+            except Exception:
+                log.exception("case summariser failed; template summary kept")
+
+        task = asyncio.create_task(better())
+        self.background.add(task)
+        task.add_done_callback(self.background.discard)
 
     def check_code(self, code: str | None) -> bool:
         expected = self.settings.demo_access_code
@@ -69,10 +104,14 @@ def build_runtime(
     settings: Settings | None = None,
     link_factory: LinkFactory | None = None,
     model_mode: str | None = None,
+    store: Any = None,
+    audit: Any = None,
 ) -> Runtime:
     settings = settings or load_settings()
     directory = load_directory()
-    store, audit = MemoryStore(), MemoryAudit()
+    seed = store is None and settings.store == "memory"
+    store = store if store is not None else make_store(settings)
+    audit = audit if audit is not None else make_audit(settings)
     gate = ConfirmationGate(
         store,
         audit,
@@ -91,12 +130,47 @@ def build_runtime(
             from app.live.fake import fake_link_factory
 
             link_factory = fake_link_factory("selfconfirm" if mode == "selfconfirm" else "rules")
-    return Runtime(settings, directory, store, audit, gate, LexicalIndex(), link_factory, mode)
+    summariser = None
+    if mode == "live" and settings.text_model:
+        from app.agents.summariser import GeminiSummariser
+
+        summariser = GeminiSummariser(settings.text_model)
+    if seed:
+        reset_and_seed(store)
+    return Runtime(
+        settings, directory, store, audit, gate, LexicalIndex(), link_factory, mode, summariser
+    )
+
+
+def make_store(settings: Settings):
+    if settings.store == "firestore":
+        from app.store.cloud import FirestoreDB
+        from app.store.docstore import DocStore
+
+        return DocStore(FirestoreDB(project=settings.project))
+    return MemoryStore()
+
+
+def make_audit(settings: Settings):
+    if settings.audit == "bigquery":
+        from app.store.cloud import BigQueryAudit
+
+        audit = BigQueryAudit(
+            settings.project, settings.bigquery_dataset, location=settings.live_location
+        )
+        audit.ensure_table()
+        return audit
+    return MemoryAudit()
 
 
 class Decision(BaseModel):
     approver_id: str
     approve: bool
+    code: str = ""
+
+
+class ButtonConfirm(BaseModel):
+    fields_hash: str = ""
     code: str = ""
 
 
@@ -126,6 +200,51 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     @app.get("/approver")
     async def approver_page():
         return FileResponse(WEB / "approver.html")
+
+    @app.get("/confirm/{action_id}")
+    async def confirm_page(action_id: str):
+        """Hand-off from a text channel (Gemini Enterprise): typed text cannot confirm, so the
+        user presses Confirm here. Same gate as the voice app's button."""
+        return FileResponse(WEB / "confirm.html")
+
+    @app.get("/api/pending/{action_id}")
+    async def pending_card(action_id: str, code: str = ""):
+        if not rt.check_code(code):
+            raise HTTPException(403, "access code required")
+        p = rt.store.get_pending(action_id)
+        if not p:
+            raise HTTPException(404, "no such action")
+        card = p.to_dict()
+        card["seconds_left"] = max(0, round(p.expires_at - rt.gate.clock()))
+        if p.reference:
+            card["record"] = rt.store.get_record(p.reference)
+        return card
+
+    @app.post("/api/pending/{action_id}/confirm")
+    async def pending_confirm(action_id: str, body: ButtonConfirm):
+        if not rt.check_code(body.code):
+            raise HTTPException(403, "access code required")
+        p = rt.store.get_pending(action_id)
+        if not p:
+            raise HTTPException(404, "no such action")
+        result = rt.gate.on_button_confirm(p.session_id, action_id, body.fields_hash)
+        if result.committed:
+            await rt.after_commit(rt.store.get_record(result.reference))
+        return {
+            "outcome": str(result.outcome),
+            "message": result.message,
+            "reference": result.reference,
+        }
+
+    @app.post("/api/pending/{action_id}/cancel")
+    async def pending_cancel(action_id: str, body: CodeOnly):
+        if not rt.check_code(body.code):
+            raise HTTPException(403, "access code required")
+        p = rt.store.get_pending(action_id)
+        if not p:
+            raise HTTPException(404, "no such action")
+        result = rt.gate.on_button_cancel(p.session_id, action_id)
+        return {"outcome": str(result.outcome), "message": result.message}
 
     @app.get("/healthz")
     async def health():
@@ -193,9 +312,8 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     async def reset(body: CodeOnly):
         if not rt.check_code(body.code):
             raise HTTPException(403, "access code required")
-        rt.store.reset()
-        rt.audit.reset()
-        return {"ok": True}
+        seeded = reset_and_seed(rt.store, rt.audit)
+        return {"ok": True, "seeded": seeded}
 
     # ------------------------------------------------------------------ live session
 
@@ -241,6 +359,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             link_factory=rt.link_factory,
             emit=emit,
             emit_audio=emit_audio,
+            after_commit=rt.after_commit,
         )
         try:
             await session.start()

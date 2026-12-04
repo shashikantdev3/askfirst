@@ -38,9 +38,14 @@ def clock():
     return FakeClock()
 
 
-@pytest.fixture
-def store():
-    return MemoryStore()
+@pytest.fixture(params=["memory", "docstore"])
+def store(request):
+    """Every gate test runs on both stores: the in-memory one and the Firestore-shaped one."""
+    if request.param == "memory":
+        return MemoryStore()
+    from app.store.docstore import DocStore, MemoryDB
+
+    return DocStore(MemoryDB())
 
 
 @pytest.fixture

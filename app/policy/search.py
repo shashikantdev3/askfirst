@@ -115,6 +115,7 @@ SYNONYMS = {
     "claim": ["claims"],
     "receipt": ["receipts"],
     "boss": ["manager"],
+    "approve": ["approval", "limit"],
     "drinks": ["alcohol"],
     "drink": ["alcohol"],
     "report": ["breach", "ticket"],

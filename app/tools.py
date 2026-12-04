@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.gate.gate import ConfirmationGate, GateResult
+from app.policy.facts import facts_for
 
 MODEL_TOOL_NAMES = ("search_policy", "get_employee", "propose_action")
 
@@ -32,7 +33,12 @@ class ToolBox:
     lookup_employee: Callable[[str], dict[str, Any] | None]
 
     def search_policy(self, ctx: SessionContext, query: str) -> dict[str, Any]:
-        return {"clauses": self.search(query)}
+        clauses = self.search(query)
+        return {
+            "clauses": clauses,
+            # Facts these rules depend on. Ask for any the user has not given; never guess.
+            "facts_needed": facts_for(c["clause_id"] for c in clauses[:3]),
+        }
 
     def get_employee(self, ctx: SessionContext, employee_id: str | None = None) -> dict[str, Any]:
         emp = self.lookup_employee(employee_id or ctx.employee_id)

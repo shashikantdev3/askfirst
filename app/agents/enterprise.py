@@ -1,0 +1,211 @@
+"""AskFirst as a text agent for Agent Engine, registered in the Gemini Enterprise app.
+
+Same tools, same gate, same store as the voice app:
+- root agent `askfirst`: answers from policy with clause ids, asks for missing facts
+  (facts_needed from search_policy), prepares actions with propose_action and escalates.
+- sub-agent `case_summariser` (AgentTool): writes the approver summary for escalations.
+
+Typed text never commits. In this channel propose_action stores the pending action in Firestore
+and returns a confirm link to the AskFirst page, where the user presses Confirm (the same gate,
+bound to the action id and fields hash). Approval requests still go to the approver page.
+
+Deployed with infra/deploy_agent_engine.py. Needs ASKFIRST_STORE=firestore so the Cloud Run app
+and this agent share pending actions and records.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from app.config import load_settings
+from app.gate.gate import ConfirmationGate
+from app.gate.store import MemoryAudit
+from app.policy.directory import load_directory
+from app.policy.facts import facts_for
+from app.policy.search import LexicalIndex
+
+TEXT_INSTRUCTION = """\
+You are AskFirst, the policy assistant of Larkspur Components (a fictional company), inside
+Gemini Enterprise. You act for employee {employee_id}; call get_employee first to learn their
+role, limits and reporting line.
+
+1. Before answering any policy question call search_policy, answer only from the clauses it
+   returns, and cite the clause id (for example PRC-4.2). If nothing covers it, say so.
+2. search_policy returns facts_needed. If the user has not given one of them, ask that one
+   question and stop. Never guess.
+3. For an action (log_spend_exception, file_compliance_ticket, request_approval) call
+   propose_action. It does NOT perform the action. Show the read_back text and the confirm_url,
+   and tell the user: "Nothing is done until you press Confirm on that page." Never say an action
+   is done.
+4. If propose_action returns needs_approver, explain why and offer request_approval to the right
+   person in the reporting line. When you propose request_approval, first call case_summariser
+   with the facts so the approver gets a neutral summary, and put it in the summary field.
+5. Be brief. Amounts the Indian way (two lakh). Never invent policies, people or numbers.
+"""
+
+SUMMARISER_INSTRUCTION = """\
+Write a neutral case summary for an approver in 2 or 3 sentences, under 70 words, using only the
+facts given: who asks, for what, the amount, which clause sends it to an approver and why, and
+any risk flag. Do not recommend approving or rejecting."""
+
+
+def _make_store(settings):
+    if settings.store == "firestore":
+        from app.store.cloud import FirestoreDB
+        from app.store.docstore import DocStore
+
+        return DocStore(FirestoreDB(project=settings.project))
+    from app.gate.store import MemoryStore
+
+    return MemoryStore()
+
+
+def _make_audit(settings):
+    if settings.audit == "bigquery":
+        from app.store.cloud import BigQueryAudit
+
+        return BigQueryAudit(
+            settings.project,
+            settings.bigquery_dataset,
+            location=os.environ.get("ASKFIRST_BQ_LOCATION", "asia-south1"),
+        )
+    return MemoryAudit()
+
+
+class EnterpriseTools:
+    """Plain functions for ADK. The session id comes from the ADK tool context."""
+
+    def __init__(
+        self,
+        store=None,
+        audit=None,
+        index=None,
+        app_url: str | None = None,
+        employee_id: str | None = None,
+    ) -> None:
+        settings = load_settings()
+        self.directory = load_directory()
+        self.store = store if store is not None else _make_store(settings)
+        self.gate = ConfirmationGate(
+            self.store,
+            audit if audit is not None else _make_audit(settings),
+            get_employee=self.directory.employee,
+            tier_rule=self.directory.tier_rule,
+            known_names=self.directory.is_known_vendor,
+            ttl_seconds=float(os.environ.get("ASKFIRST_TEXT_PENDING_TTL", "600")),
+        )
+        self.index = index or LexicalIndex()
+        self.app_url = (app_url or os.environ.get("ASKFIRST_APP_URL", "")).rstrip("/")
+        self.employee_id = employee_id or os.environ.get("ASKFIRST_GE_EMPLOYEE", "E101")
+
+    def _session(self, tool_context) -> str:
+        sid = getattr(getattr(tool_context, "session", None), "id", None) or "ge-session"
+        return f"GE-{sid}"
+
+    def search_policy(self, query: str) -> dict[str, Any]:
+        """Search the company policies. Returns clauses with ids, and the facts they need.
+
+        Args:
+            query: What to look for, in plain words, including key facts.
+        """
+        clauses = [h.to_dict() for h in self.index.search(query, k=4)]
+        return {"clauses": clauses, "facts_needed": facts_for(c["clause_id"] for c in clauses[:3])}
+
+    def get_employee(self, employee_id: str = "") -> dict[str, Any]:
+        """Look up an employee: role, limits, exception ceiling, reporting line.
+
+        Args:
+            employee_id: Employee id such as E201. Empty means the current user.
+        """
+        view = self.directory.employee_view(employee_id or self.employee_id)
+        return {"employee": view} if view else {"error": "no such employee"}
+
+    def propose_action(
+        self,
+        action: str,
+        clause_id: str,
+        vendor: str = "",
+        amount_inr: int = 0,
+        category: str = "",
+        justification: str = "",
+        summary: str = "",
+        severity: str = "",
+        approver_id: str = "",
+        subject: str = "",
+        tool_context=None,
+    ) -> dict[str, Any]:
+        """Prepare an action for the user to confirm on the AskFirst page. It does NOT perform it.
+
+        Args:
+            action: One of log_spend_exception, file_compliance_ticket, request_approval.
+            clause_id: The policy clause relied on, for example PRC-4.2.
+            vendor: Exact vendor name (log_spend_exception).
+            amount_inr: Amount in rupees as a whole number.
+            category: Spend category, or for a ticket data_sharing, procurement, travel, other.
+            justification: Why the exception is needed (log_spend_exception).
+            summary: What happened (ticket) or the case summary (request_approval).
+            severity: low, medium or high (file_compliance_ticket).
+            approver_id: Approver's employee id (request_approval).
+            subject: Short subject line (request_approval).
+        """
+        from app.gate.actions import FIELD_MODELS, ActionKind
+
+        given = dict(
+            clause_id=clause_id,
+            vendor=vendor,
+            amount_inr=amount_inr,
+            category=category,
+            justification=justification,
+            summary=summary,
+            severity=severity,
+            approver_id=approver_id,
+            subject=subject,
+        )
+        try:
+            allowed = set(FIELD_MODELS[ActionKind(action)].model_fields)
+        except ValueError:
+            allowed = set()
+        fields = {k: v for k, v in given.items() if k in allowed and v not in ("", 0, None)}
+        result = self.gate.propose(self._session(tool_context), self.employee_id, action, fields)
+        out = {
+            "status": str(result.outcome),
+            "instruction": result.message,
+            "read_back": result.read_back,
+            "errors": result.errors,
+        }
+        if result.action_id:
+            out["confirm_url"] = f"{self.app_url}/confirm/{result.action_id}"
+            out["instruction"] = (
+                "Nothing is done yet. Show the read_back and the confirm_url. "
+                "The user confirms on that page; typed text cannot confirm."
+            )
+        return out
+
+
+def build_root_agent(tools: EnterpriseTools | None = None, model: str | None = None):
+    from google.adk.agents import LlmAgent
+    from google.adk.tools.agent_tool import AgentTool
+
+    tools = tools or EnterpriseTools()
+    settings = load_settings()
+    text_model = model or settings.text_model
+    summariser = LlmAgent(
+        name="case_summariser",
+        model=text_model,
+        description="Writes a neutral approval-case summary from the facts it is given.",
+        instruction=SUMMARISER_INSTRUCTION,
+    )
+    return LlmAgent(
+        name="askfirst",
+        model=text_model,
+        description="Answers Larkspur policy questions with clause ids, asks for missing facts, "
+        "and prepares actions that the user confirms outside the chat.",
+        instruction=TEXT_INSTRUCTION.format(employee_id=tools.employee_id),
+        tools=[
+            tools.search_policy,
+            tools.get_employee,
+            tools.propose_action,
+            AgentTool(agent=summariser),
+        ],
+    )

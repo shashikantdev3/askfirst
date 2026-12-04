@@ -55,11 +55,12 @@ def test_full_flow_over_websocket():
         ws.send_json({"type": "text", "text": "confirm"})  # typed: must not commit
         ws.send_json({"type": "text", "text": "/say confirm"})  # simulated speech: commits
         done, seen = recv_until(ws, lambda e: e["type"] == "gate" and e["outcome"] == "committed")
-        assert done["reference"] == "SE-0001"
+        assert done["reference"] == "SE-0103"  # seeded history ends at SE-0102
         assert done["record"]["confirmed_by"] == "user_audio_transcription"
         ws.send_json({"type": "end"})
     records = client.get("/api/records").json()["records"]
-    assert [r["reference"] for r in records] == ["SE-0001"]
+    assert records[0]["reference"] == "SE-0103"
+    assert {"SE-0100", "AR-0020"} <= {r["reference"] for r in records}
     audit = client.get("/api/audit").json()["rows"]
     assert any(r["event"] == "commit" for r in audit)
 
@@ -131,5 +132,36 @@ def test_reset_clears_records():
         "file_compliance_ticket",
         {"category": "data_sharing", "summary": "x", "severity": "low", "clause_id": "DSH-3.1"},
     )
-    assert client.post("/api/reset", json={}).json() == {"ok": True}
+    assert client.post("/api/reset", json={}).json() == {"ok": True, "seeded": 5}
     assert rt.store.open_pending("S") is None
+
+
+def test_reset_restores_seed_and_counters():
+    client, rt = make_client()
+    rt.store.put_record({**rt.store.get_record("SE-0100"), "reference": "SE-0500"})
+    client.post("/api/reset", json={})
+    refs = {r["reference"] for r in client.get("/api/records").json()["records"]}
+    assert "SE-0500" not in refs and "SE-0102" in refs
+
+
+def test_approval_request_gets_a_summary():
+    client, rt = make_client()
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start", "employee_id": "E101"})
+        ws.receive_json()
+        ws.send_json(
+            {
+                "type": "text",
+                "text": "/say Raise an approval request for the 4.2 lakh Brightline Tools invoice.",
+            }
+        )
+        recv_until(ws, lambda e: e.get("pending", {}).get("voice_ready"))
+        ws.send_json({"type": "text", "text": "/say confirm"})
+        done, _ = recv_until(
+            ws, lambda e: e["type"] == "gate" and e["outcome"] == "submitted_for_approval"
+        )
+    rows = client.get("/api/approvals", params={"approver_id": "E201"}).json()["approvals"]
+    row = next(r for r in rows if r["reference"] == done["reference"])
+    assert "Asha Kulkarni" in row["summary"]
+    assert "2,50,000" in row["summary"]  # her exception ceiling
+    assert row["summary_by"] == "template"

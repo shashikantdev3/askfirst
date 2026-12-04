@@ -96,3 +96,4 @@ table.approvals th, table.approvals td { text-align: left; padding: .55rem .5rem
   .conversation { min-height: 55vh; }
   .bar small { display: none; }
 }
+.case-summary { margin: .4rem 0 0; padding: .45rem .6rem; background: #f7faf9; border-radius: 6px; font-size: .85rem; }

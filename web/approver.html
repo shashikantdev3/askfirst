@@ -54,7 +54,7 @@ async function load() {
   const tbody = $("rows");
   if (!r.ok) { $("msg").textContent = "Access code needed."; return; }
   const { approvals } = await r.json();
-  const key = $("approver").value + JSON.stringify(approvals.map((a) => [a.reference, a.status]));
+  const key = $("approver").value + JSON.stringify(approvals.map((a) => [a.reference, a.status, a.summary]));
   if (key === lastKey) return;  // redraw only on change, so buttons stay put while clicked
   lastKey = key;
   tbody.replaceChildren();
@@ -70,7 +70,17 @@ async function load() {
       `${f.subject}${f.amount_inr ? `, Rs ${inr(f.amount_inr)}` : ""}. ${f.summary} (clause ${f.clause_id})`,
       a.requester_name,
     ];
-    for (const c of cells) { const td = document.createElement("td"); td.textContent = c; tr.append(td); }
+    cells.forEach((c, i) => {
+      const td = document.createElement("td"); td.textContent = c;
+      if (i === 1 && a.summary) {
+        const p = document.createElement("p"); p.className = "case-summary";
+        p.textContent = a.summary;
+        const by = document.createElement("small"); by.className = "muted";
+        by.textContent = ` Summary by the ${a.summary_by || "template"}.`;
+        p.append(by); td.append(p);
+      }
+      tr.append(td);
+    });
     const st = document.createElement("td"); const span = document.createElement("span");
     span.className = `status ${a.status}`; span.textContent = a.status.replace(/_/g, " "); st.append(span); tr.append(st);
     const act = document.createElement("td");

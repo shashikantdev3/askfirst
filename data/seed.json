@@ -1,0 +1,33 @@
+{
+  "_note": "Synthetic demo history, loaded by a reset so the records and approver pages are not empty. It matches exceptions_used_this_quarter in employees.json.",
+  "records": [
+    {"reference": "SE-0100", "kind": "log_spend_exception", "employee_id": "E103", "status": "logged",
+     "tier": "medium", "confirmed_by": "user_audio_transcription", "confirm_utterance": "confirm",
+     "session_id": "seed", "action_id": "seed-1", "fields_hash": "seed", "committed_at": 1793500000,
+     "fields": {"vendor": "Kaveri Castings", "amount_inr": 230000, "category": "castings",
+                "justification": "Mould failure stopped the Chennai casting line", "clause_id": "PRC-4.2"}},
+    {"reference": "SE-0101", "kind": "log_spend_exception", "employee_id": "E103", "status": "logged",
+     "tier": "medium", "confirmed_by": "confirm_button", "confirm_utterance": null,
+     "session_id": "seed", "action_id": "seed-2", "fields_hash": "seed", "committed_at": 1794200000,
+     "fields": {"vendor": "Coromandel Packaging", "amount_inr": 215000, "category": "packaging",
+                "justification": "Export shipment due in five days", "clause_id": "PRC-4.2"}},
+    {"reference": "SE-0102", "kind": "log_spend_exception", "employee_id": "E102", "status": "logged",
+     "tier": "medium", "confirmed_by": "user_audio_transcription", "confirm_utterance": "yes confirm",
+     "session_id": "seed", "action_id": "seed-3", "fields_hash": "seed", "committed_at": 1794900000,
+     "fields": {"vendor": "Deccan Hydraulics", "amount_inr": 60000, "category": "hydraulic spares",
+                "justification": "Leaking cylinder on press 4, safety risk", "clause_id": "PRC-4.2"}},
+    {"reference": "CT-0040", "kind": "file_compliance_ticket", "employee_id": "E104", "status": "logged",
+     "tier": "medium", "confirmed_by": "user_audio_transcription", "confirm_utterance": "confirm",
+     "session_id": "seed", "action_id": "seed-4", "fields_hash": "seed", "committed_at": 1794600000,
+     "fields": {"category": "data_sharing", "summary": "Meeting notes emailed to a supplier by mistake",
+                "severity": "low", "clause_id": "DSH-3.1"}},
+    {"reference": "AR-0020", "kind": "request_approval", "employee_id": "E104", "status": "approved",
+     "tier": "high", "confirmed_by": "user_audio_transcription", "confirm_utterance": "confirm",
+     "session_id": "seed", "action_id": "seed-5", "fields_hash": "seed", "committed_at": 1794700000,
+     "decided_by": "E202", "decided_at": 1794710000,
+     "summary": "Daniel Fernandes asks to buy Nordwind Sensors parts for 3.1 lakh, above his 2.5 lakh exception ceiling. Clause PRC-5.1 sends it to his director. Vendor approved, low risk.",
+     "fields": {"approver_id": "E202", "subject": "Sensors for the Alderbank order",
+                "summary": "Nordwind Sensors order above exception ceiling", "amount_inr": 310000,
+                "clause_id": "PRC-5.1"}}
+  ]
+}
