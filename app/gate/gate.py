@@ -1,0 +1,532 @@
+"""The confirmation gate. The only code path that can commit an action.
+
+What can reach it, and what each can do:
+
+    propose(...)                  model tool call      -> stores a PENDING action, never commits
+    mark_read_back(...)           server, on turn end  -> makes a pending action voice-confirmable
+    on_user_transcript(...)       user audio (ASR)     -> may commit, cancel, hold or re-ask
+    on_button_confirm(...)        user's own click     -> may commit, bound to action id and hash
+    on_model_output(...)          model text or audio  -> logged, never commits
+    approver_decide(...)          approver page        -> the only way to approve a HIGH request
+
+There is no confirm tool for the model. See tests/test_confirmation_gate.py.
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+from pydantic import ValidationError
+
+from app.gate.actions import (
+    BASE_TIER,
+    FIELD_MODELS,
+    ActionKind,
+    SpendExceptionFields,
+    Tier,
+    fields_hash,
+    read_back,
+)
+from app.gate.store import ActionStore, AuditSink, PendingAction, PendingState
+from app.gate.utterance import Reply, classify
+
+
+class Source(StrEnum):
+    USER_AUDIO = "user_audio_transcription"
+    BUTTON = "confirm_button"
+    MODEL = "model_output"
+    MODEL_TOOL = "model_tool_call"
+    APPROVER = "approver_page"
+    SERVER = "server"
+
+
+class Outcome(StrEnum):
+    PROPOSED = "proposed"
+    INVALID = "invalid"
+    NEEDS_APPROVER = "needs_approver"
+    COMMITTED = "committed"
+    SUBMITTED_FOR_APPROVAL = "submitted_for_approval"
+    ALREADY_COMMITTED = "already_committed"
+    CANCELLED = "cancelled"
+    HELD = "held"
+    REASK = "reask"
+    NOT_COMMITTED = "not_committed"
+    IGNORED = "ignored"
+    EXPIRED = "expired"
+    NO_PENDING = "no_pending"
+    NOT_READ_BACK = "not_read_back"
+    STALE_CONFIRM = "stale_confirm"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    FORBIDDEN = "forbidden"
+
+
+@dataclass(frozen=True)
+class GateResult:
+    outcome: Outcome
+    message: str  # what the agent should tell the user (fed back to the model as a tool or
+    # system message); the UI shows the structured fields
+    action_id: str | None = None
+    reference: str | None = None
+    read_back: str | None = None
+    fields_hash: str | None = None
+    pending: dict[str, Any] | None = None
+    errors: list[str] | None = None
+
+    @property
+    def committed(self) -> bool:
+        return self.outcome in (Outcome.COMMITTED, Outcome.SUBMITTED_FOR_APPROVAL)
+
+
+EmployeeLookup = Callable[[str], dict[str, Any] | None]
+TierRule = Callable[[ActionKind, Any, dict[str, Any] | None], Tier]
+
+
+def default_tier_rule(kind: ActionKind, fields: Any, employee: dict[str, Any] | None) -> Tier:
+    """Risk tier from the fields and the employee record, never from the model.
+
+    A spend exception is HIGH when the employee is unknown, or the amount is above the employee's
+    exception ceiling (from data/employees.json, derived from the procurement policy).
+    """
+    tier = BASE_TIER[kind]
+    if kind is ActionKind.LOG_SPEND_EXCEPTION:
+        f: SpendExceptionFields = fields
+        ceiling = (employee or {}).get("exception_ceiling_inr")
+        if not ceiling or f.amount_inr > int(ceiling):
+            return Tier.HIGH
+    return tier
+
+
+class ConfirmationGate:
+    def __init__(
+        self,
+        store: ActionStore,
+        audit: AuditSink,
+        *,
+        get_employee: EmployeeLookup = lambda _id: None,
+        tier_rule: TierRule = default_tier_rule,
+        known_names: Callable[[str], bool] = lambda _name: True,
+        ttl_seconds: float = 60.0,
+        max_reasks: int = 1,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.store = store
+        self.audit = audit
+        self.get_employee = get_employee
+        self.tier_rule = tier_rule
+        self.known_names = known_names
+        self.ttl = ttl_seconds
+        self.max_reasks = max_reasks
+        self.clock = clock
+
+    # ------------------------------------------------------------------ helpers
+
+    def _log(self, event: str, outcome: Outcome, *, session_id: str, source: Source, **extra: Any):
+        row = {
+            "ts": self.clock(),
+            "event": event,
+            "outcome": str(outcome),
+            "session_id": session_id,
+            "source": str(source),
+        }
+        row.update({k: (str(v) if isinstance(v, StrEnum) else v) for k, v in extra.items()})
+        self.audit.append(row)
+
+    def _expire_if_due(self, pending: PendingAction | None) -> PendingAction | None:
+        if pending and pending.state.is_open and self.clock() >= pending.expires_at:
+            pending = self.store.set_state(pending.action_id, PendingState.EXPIRED)
+            self._log(
+                "expired",
+                Outcome.EXPIRED,
+                session_id=pending.session_id,
+                source=Source.SERVER,
+                action_id=pending.action_id,
+            )
+        return pending
+
+    def _current(self, session_id: str) -> PendingAction | None:
+        pending = self.store.open_pending(session_id)
+        pending = self._expire_if_due(pending)
+        return pending if pending and pending.state.is_open else None
+
+    def _result(self, outcome: Outcome, message: str, p: PendingAction | None = None, **kw):
+        return GateResult(
+            outcome=outcome,
+            message=message,
+            action_id=p.action_id if p else None,
+            read_back=p.read_back if p else None,
+            fields_hash=p.fields_hash if p else None,
+            pending=p.to_dict() if p else None,
+            **kw,
+        )
+
+    # ------------------------------------------------------------------ propose
+
+    def propose(
+        self, session_id: str, employee_id: str, kind: str, raw_fields: dict[str, Any]
+    ) -> GateResult:
+        """Called by the propose_action tool. Stores a pending action. Never commits."""
+        try:
+            action_kind = ActionKind(kind)
+        except ValueError:
+            self._log(
+                "propose",
+                Outcome.INVALID,
+                session_id=session_id,
+                source=Source.MODEL_TOOL,
+                kind=kind,
+                error="unknown action",
+            )
+            return GateResult(
+                Outcome.INVALID,
+                f"Unknown action '{kind}'. Nothing was stored.",
+                errors=[f"unknown action {kind}"],
+            )
+        try:
+            fields = FIELD_MODELS[action_kind].model_validate(raw_fields or {})
+        except ValidationError as exc:
+            errors = [
+                f"{'.'.join(map(str, e['loc'])) or 'fields'}: {e['msg']}" for e in exc.errors()
+            ]
+            self._log(
+                "propose",
+                Outcome.INVALID,
+                session_id=session_id,
+                source=Source.MODEL_TOOL,
+                kind=action_kind,
+                errors=errors,
+            )
+            return GateResult(
+                Outcome.INVALID,
+                "Nothing was stored. Ask the user for the missing or unclear facts: "
+                + "; ".join(errors),
+                errors=errors,
+            )
+
+        employee = self.get_employee(employee_id)
+        tier = self.tier_rule(action_kind, fields, employee)
+        digest = fields_hash(action_kind, fields)
+
+        if tier is Tier.HIGH and action_kind is not ActionKind.REQUEST_APPROVAL:
+            self._log(
+                "propose",
+                Outcome.NEEDS_APPROVER,
+                session_id=session_id,
+                source=Source.MODEL_TOOL,
+                kind=action_kind,
+                fields_hash=digest,
+                employee_id=employee_id,
+            )
+            return GateResult(
+                Outcome.NEEDS_APPROVER,
+                "This is above what the user can confirm. Nothing was stored. Explain why, and "
+                "offer to send it to the right approver with request_approval.",
+                fields_hash=digest,
+            )
+
+        previous = self._current(session_id)
+        if previous:
+            if previous.fields_hash == digest and previous.kind is action_kind:
+                # Same action proposed again: keep it, the read-back still stands.
+                return self._result(
+                    Outcome.PROPOSED,
+                    "This action is already waiting for the user's confirmation. Do not read it "
+                    "back again unless asked. Wait for the user.",
+                    previous,
+                )
+            self.store.set_state(previous.action_id, PendingState.REPLACED)
+            self._log(
+                "replaced",
+                Outcome.NOT_COMMITTED,
+                session_id=session_id,
+                source=Source.MODEL_TOOL,
+                action_id=previous.action_id,
+            )
+
+        names = {getattr(fields, n) for n in ("vendor",) if hasattr(fields, n)}
+        spell_names = frozenset(n for n in names if not self.known_names(n))
+        now = self.clock()
+        pending = PendingAction(
+            action_id=f"PA-{uuid.uuid4().hex[:10]}",
+            session_id=session_id,
+            employee_id=employee_id,
+            kind=action_kind,
+            fields=fields.model_dump(mode="json"),
+            fields_hash=digest,
+            tier=tier,
+            read_back=read_back(action_kind, fields, spell_names=spell_names),
+            created_at=now,
+            expires_at=now + self.ttl,
+        )
+        self.store.save_pending(pending)
+        self._log(
+            "propose",
+            Outcome.PROPOSED,
+            session_id=session_id,
+            source=Source.MODEL_TOOL,
+            action_id=pending.action_id,
+            kind=action_kind,
+            fields_hash=digest,
+            tier=tier,
+            employee_id=employee_id,
+        )
+        return self._result(
+            Outcome.PROPOSED,
+            "Nothing is done yet. Read this back to the user word for word, then stop and wait. "
+            "Do not say it is done; only the server can commit it after the user says confirm: "
+            + pending.read_back,
+            pending,
+        )
+
+    def mark_read_back(self, session_id: str, action_id: str) -> GateResult:
+        pending = self._current(session_id)
+        if not pending or pending.action_id != action_id:
+            return GateResult(Outcome.NO_PENDING, "No open action to mark as read back.")
+        if pending.state is PendingState.PROPOSED:
+            pending = self.store.set_state(action_id, PendingState.READ_BACK)
+            self._log(
+                "read_back",
+                Outcome.HELD,
+                session_id=session_id,
+                source=Source.SERVER,
+                action_id=action_id,
+            )
+        return self._result(Outcome.HELD, "Waiting for the user.", pending)
+
+    # ------------------------------------------------------------------ inputs
+
+    def on_model_output(self, session_id: str, text: str) -> GateResult:
+        """Anything the model says or writes. Logged, never acted on."""
+        pending = self._current(session_id)
+        self._log(
+            "model_output",
+            Outcome.IGNORED,
+            session_id=session_id,
+            source=Source.MODEL,
+            action_id=pending.action_id if pending else None,
+            text=text[:500],
+        )
+        return GateResult(Outcome.IGNORED, "Model output never commits an action.")
+
+    def on_user_transcript(self, session_id: str, text: str) -> GateResult:
+        """A complete user utterance from the input transcription of the user's own audio."""
+        reply = classify(text)
+        pending = self._current(session_id)
+        if not pending:
+            if reply is Reply.CONFIRM:
+                self._log(
+                    "user_reply",
+                    Outcome.NO_PENDING,
+                    session_id=session_id,
+                    source=Source.USER_AUDIO,
+                    reply=reply,
+                    text=text[:200],
+                )
+                return GateResult(
+                    Outcome.NO_PENDING, "There is no action waiting, so nothing was done."
+                )
+            return GateResult(Outcome.IGNORED, "")
+
+        log = dict(
+            session_id=session_id,
+            source=Source.USER_AUDIO,
+            action_id=pending.action_id,
+            reply=reply,
+            text=text[:200],
+            fields_hash=pending.fields_hash,
+        )
+
+        if reply is Reply.CONFIRM:
+            if pending.state is not PendingState.READ_BACK:
+                self._log("user_reply", Outcome.NOT_READ_BACK, **log)
+                return self._result(
+                    Outcome.NOT_READ_BACK,
+                    "Not committed: the read-back has not been given yet. Read it back first.",
+                    pending,
+                )
+            return self._commit(pending, Source.USER_AUDIO, utterance=text)
+
+        if reply is Reply.CANCEL:
+            p = self.store.set_state(pending.action_id, PendingState.CANCELLED)
+            self._log("user_reply", Outcome.CANCELLED, **log)
+            return self._result(
+                Outcome.CANCELLED, "Cancelled at the user's request. Nothing was done.", p
+            )
+
+        if reply is Reply.HOLD:
+            self._log("user_reply", Outcome.HELD, **log)
+            return self._result(
+                Outcome.HELD, "Holding. Nothing was done. Wait for the user.", pending
+            )
+
+        if reply is Reply.AMBIGUOUS:
+            if pending.reasks >= self.max_reasks:
+                p = self.store.set_state(pending.action_id, PendingState.CANCELLED)
+                self._log("user_reply", Outcome.CANCELLED, **log)
+                return self._result(
+                    Outcome.CANCELLED,
+                    "No clear confirmation, so it was cancelled. Nothing was done. The user can "
+                    "ask again.",
+                    p,
+                )
+            p = self.store.set_state(pending.action_id, pending.state, reasks=pending.reasks + 1)
+            self._log("user_reply", Outcome.REASK, **log)
+            return self._result(
+                Outcome.REASK,
+                "Not committed. Ask once: 'Please say confirm to go ahead, or cancel.'",
+                p,
+            )
+
+        # NEGATIVE, UNRELATED, EMPTY: never commit. A correction comes back as a new proposal.
+        self._log("user_reply", Outcome.NOT_COMMITTED, **log)
+        return self._result(
+            Outcome.NOT_COMMITTED,
+            "Not committed. If the user changed a detail, call propose_action again with the "
+            "corrected fields and read the new version back.",
+            pending,
+        )
+
+    def on_button_confirm(self, session_id: str, action_id: str, fields_hash_: str) -> GateResult:
+        """Accessibility fallback. Same gate, bound to the exact action and fields shown."""
+        pending = self._current(session_id)
+        log = dict(
+            session_id=session_id,
+            source=Source.BUTTON,
+            action_id=action_id,
+            fields_hash=fields_hash_,
+        )
+        existing = self.store.get_pending(action_id)
+        if (
+            existing
+            and existing.session_id == session_id
+            and existing.state is PendingState.COMMITTED
+        ):
+            return self._commit(existing, Source.BUTTON, utterance=None)
+        if not pending:
+            existing = self._expire_if_due(existing)
+            expired = existing is not None and existing.state is PendingState.EXPIRED
+            outcome = Outcome.EXPIRED if expired else Outcome.NO_PENDING
+            self._log("button", outcome, **log)
+            return GateResult(outcome, "Nothing was done: that action is no longer open.")
+        if pending.action_id != action_id or pending.fields_hash != fields_hash_:
+            self._log("button", Outcome.STALE_CONFIRM, **log)
+            return self._result(
+                Outcome.STALE_CONFIRM,
+                "Nothing was done: the action changed after it was shown. Check the new details.",
+                pending,
+            )
+        return self._commit(pending, Source.BUTTON, utterance=None)
+
+    # ------------------------------------------------------------------ commit
+
+    def _commit(self, pending: PendingAction, source: Source, utterance: str | None) -> GateResult:
+        log = dict(
+            session_id=pending.session_id,
+            source=source,
+            action_id=pending.action_id,
+            kind=pending.kind,
+            fields_hash=pending.fields_hash,
+            tier=pending.tier,
+        )
+        if pending.state is PendingState.COMMITTED:
+            self._log("commit", Outcome.ALREADY_COMMITTED, reference=pending.reference, **log)
+            return self._result(
+                Outcome.ALREADY_COMMITTED,
+                f"Already done, reference {pending.reference}.",
+                pending,
+                reference=pending.reference,
+            )
+
+        # Re-validate from the stored copy: the hash must still match the fields we stored.
+        fields = FIELD_MODELS[pending.kind].model_validate(pending.fields)
+        if fields_hash(pending.kind, fields) != pending.fields_hash:
+            self._log("commit", Outcome.STALE_CONFIRM, **log)
+            return self._result(Outcome.STALE_CONFIRM, "Nothing was done: fields changed.", pending)
+        tier = self.tier_rule(pending.kind, fields, self.get_employee(pending.employee_id))
+        if tier is Tier.HIGH and pending.kind is not ActionKind.REQUEST_APPROVAL:
+            self._log("commit", Outcome.NEEDS_APPROVER, **log)
+            return self._result(
+                Outcome.NEEDS_APPROVER, "Nothing was done: this needs an approver.", pending
+            )
+
+        is_request = pending.kind is ActionKind.REQUEST_APPROVAL
+        now = self.clock()
+
+        def make_record(reference: str) -> dict[str, Any]:
+            return {
+                "reference": reference,
+                "kind": str(pending.kind),
+                "fields": dict(pending.fields),
+                "fields_hash": pending.fields_hash,
+                "employee_id": pending.employee_id,
+                "session_id": pending.session_id,
+                "action_id": pending.action_id,
+                "tier": str(pending.tier),
+                "status": "awaiting_approver" if is_request else "logged",
+                "confirmed_by": str(source),
+                "confirm_utterance": utterance,
+                "committed_at": now,
+            }
+
+        reference, created = self.store.commit_once(pending.action_id, make_record)
+        outcome = Outcome.SUBMITTED_FOR_APPROVAL if is_request else Outcome.COMMITTED
+        if not created:
+            outcome = Outcome.ALREADY_COMMITTED
+        self._log("commit", outcome, reference=reference, utterance=utterance, **log)
+        committed = self.store.get_pending(pending.action_id)
+        message = (
+            f"Sent to the approver. Reference {reference}. It is not approved yet; the approver "
+            "decides on the approver page."
+            if is_request
+            else f"Done. Reference {reference}."
+        )
+        return self._result(outcome, message, committed, reference=reference)
+
+    # ------------------------------------------------------------------ approver
+
+    def approver_decide(self, reference: str, approver_id: str, approve: bool) -> GateResult:
+        record = self.store.get_record(reference)
+        session = record["session_id"] if record else ""
+        if not record or record["kind"] != str(ActionKind.REQUEST_APPROVAL):
+            self._log(
+                "approver",
+                Outcome.NO_PENDING,
+                session_id=session,
+                source=Source.APPROVER,
+                reference=reference,
+                approver_id=approver_id,
+            )
+            return GateResult(Outcome.NO_PENDING, "No such approval request.")
+        if record["fields"]["approver_id"] != approver_id:
+            self._log(
+                "approver",
+                Outcome.FORBIDDEN,
+                session_id=session,
+                source=Source.APPROVER,
+                reference=reference,
+                approver_id=approver_id,
+            )
+            return GateResult(Outcome.FORBIDDEN, "Only the named approver can decide this.")
+        if record["status"] != "awaiting_approver":
+            return GateResult(
+                Outcome.ALREADY_COMMITTED, f"Already {record['status']}.", reference=reference
+            )
+        status = "approved" if approve else "rejected"
+        self.store.update_record(
+            reference, status=status, decided_by=approver_id, decided_at=self.clock()
+        )
+        outcome = Outcome.APPROVED if approve else Outcome.REJECTED
+        self._log(
+            "approver",
+            outcome,
+            session_id=session,
+            source=Source.APPROVER,
+            reference=reference,
+            approver_id=approver_id,
+        )
+        return GateResult(outcome, f"Request {reference} {status}.", reference=reference)

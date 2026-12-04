@@ -1,0 +1,52 @@
+[project]
+name = "askfirst"
+version = "0.1.0"
+description = "A voice agent that answers from company policy, asks for missing facts, and acts only after you confirm."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.8",
+]
+
+[project.optional-dependencies]
+# Everything that talks to Google Cloud. CI never installs this group.
+cloud = [
+    "google-adk>=2.16",
+    "google-genai>=3.7",
+    "google-cloud-firestore>=2.16",
+    "google-cloud-bigquery>=3.25",
+]
+# Offline tools for building the evaluation audio set.
+eval = [
+    "numpy>=1.26",
+    "soundfile>=0.12",
+]
+dev = [
+    "pytest>=8.0",
+    "httpx>=0.27",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "cloud: needs Google Cloud credentials; skipped unless ASKFIRST_CLOUD_TESTS=1",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

@@ -1,0 +1,46 @@
+# Secrets and local config: never committed
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+*service-account*.json
+application_default_credentials.json
+askfirst.local.toml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Audio: nothing except the evaluation set
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.webm
+*.flac
+!eval/audio/**/*.wav
+!eval/noise/**/*.wav
+# Large generated mixes stay local; only the manifest and results are committed
+eval/audio/mixed/
+eval/runs/
+
+# Generated
+policies/pdf/*.pdf
+!policies/pdf/.gitkeep
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

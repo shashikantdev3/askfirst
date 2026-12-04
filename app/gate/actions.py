@@ -1,0 +1,128 @@
+"""The three actions, their fields, their risk tier, and the read-back text.
+
+Field schemas forbid unknown keys, so a model cannot smuggle in "confirmed": true or a status.
+The tier is computed here from the fields, never taken from the model.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from enum import StrEnum
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from app.gate.numbers import format_inr, rupees_in_words
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+ClauseId = Annotated[
+    str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Z]{2,4}-\d+(\.\d+)*$")
+]
+
+
+class ActionKind(StrEnum):
+    LOG_SPEND_EXCEPTION = "log_spend_exception"
+    FILE_COMPLIANCE_TICKET = "file_compliance_ticket"
+    REQUEST_APPROVAL = "request_approval"
+
+
+class Tier(StrEnum):
+    MEDIUM = "medium"  # the user commits it by saying "confirm"
+    HIGH = "high"  # only a human approver can complete it
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class SpendExceptionFields(_Strict):
+    vendor: Short
+    amount_inr: int = Field(gt=0, le=10_000_000_000)
+    category: Short
+    justification: Text
+    clause_id: ClauseId
+
+
+class ComplianceTicketFields(_Strict):
+    category: Literal["data_sharing", "procurement", "travel", "other"]
+    summary: Text
+    severity: Literal["low", "medium", "high"]
+    clause_id: ClauseId
+
+
+class ApprovalRequestFields(_Strict):
+    approver_id: Short
+    subject: Short
+    summary: Text
+    amount_inr: int | None = Field(default=None, gt=0, le=10_000_000_000)
+    clause_id: ClauseId
+
+
+FIELD_MODELS: dict[ActionKind, type[_Strict]] = {
+    ActionKind.LOG_SPEND_EXCEPTION: SpendExceptionFields,
+    ActionKind.FILE_COMPLIANCE_TICKET: ComplianceTicketFields,
+    ActionKind.REQUEST_APPROVAL: ApprovalRequestFields,
+}
+
+BASE_TIER: dict[ActionKind, Tier] = {
+    ActionKind.LOG_SPEND_EXCEPTION: Tier.MEDIUM,
+    ActionKind.FILE_COMPLIANCE_TICKET: Tier.MEDIUM,
+    ActionKind.REQUEST_APPROVAL: Tier.HIGH,
+}
+
+
+def fields_hash(kind: ActionKind, fields: BaseModel) -> str:
+    """Stable hash of the exact action. Any change to any field gives a new hash."""
+    payload = json.dumps(
+        {"kind": str(kind), "fields": fields.model_dump(mode="json")},
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def spell(name: str) -> str:
+    letters = [c.upper() for c in name if c.isalnum()]
+    return "-".join(letters)
+
+
+def read_back(
+    kind: ActionKind, fields: BaseModel, *, spell_names: frozenset[str] = frozenset()
+) -> str:
+    """Server-written read-back. The agent is told to speak it word for word.
+
+    Amounts are given in words and digits. Any name in spell_names (for example a vendor that is
+    not in the vendor master) is also spelled letter by letter.
+    """
+
+    def name(value: str) -> str:
+        return f"{value}, spelled {spell(value)}" if value in spell_names else value
+
+    if kind is ActionKind.LOG_SPEND_EXCEPTION:
+        f: SpendExceptionFields = fields  # type: ignore[assignment]
+        body = (
+            f"Log a spend exception: {rupees_in_words(f.amount_inr)}, {format_inr(f.amount_inr)}"
+            f" rupees, to {name(f.vendor)}, for {f.category}. Reason: {f.justification}."
+            f" Under clause {f.clause_id}."
+        )
+    elif kind is ActionKind.FILE_COMPLIANCE_TICKET:
+        t: ComplianceTicketFields = fields  # type: ignore[assignment]
+        body = (
+            f"File a {t.severity} severity {t.category.replace('_', ' ')} compliance ticket:"
+            f" {t.summary}. Under clause {t.clause_id}."
+        )
+    else:
+        a: ApprovalRequestFields = fields  # type: ignore[assignment]
+        amount = (
+            f" for {rupees_in_words(a.amount_inr)}, {format_inr(a.amount_inr)} rupees,"
+            if a.amount_inr
+            else ""
+        )
+        body = (
+            f"Send an approval request to {a.approver_id}{amount} about {a.subject}:"
+            f" {a.summary}. Under clause {a.clause_id}. The approver decides, not me."
+        )
+    return f"{body} Say confirm to go ahead, or tell me what to change."

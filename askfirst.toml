@@ -1,0 +1,23 @@
+# AskFirst settings. No secrets here: Vertex AI uses Application Default Credentials.
+# Override locally in askfirst.local.toml (git-ignored) or with ASKFIRST_* environment variables.
+# Model ids and regions were checked against Google's docs on 2026-12-05; see docs/decisions.md.
+
+[models]
+live_model = "gemini-3.8-live"
+live_location = "asia-south1"        # fallback: us-central1
+text_model = "gemini-3.1-flash-lite" # eval scoring and offline text runs
+text_location = "asia-south1"
+embedding_model = "gemini-embedding-001"
+embedding_location = "asia-south1"
+voice_name = "Kore"
+language_code = "en-IN"
+
+[app]
+store = "memory"                     # "firestore" on Cloud Run
+audit = "memory"                     # "bigquery" on Cloud Run
+bigquery_dataset = "askfirst"
+pending_ttl_seconds = 60
+
+[demo]
+session_time_limit_seconds = 600
+max_sessions_per_hour = 30
