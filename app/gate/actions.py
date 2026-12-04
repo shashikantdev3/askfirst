@@ -84,13 +84,21 @@ def fields_hash(kind: ActionKind, fields: BaseModel) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _clean(text: str) -> str:
+    return text.strip().rstrip(".!?;, ")
+
+
 def spell(name: str) -> str:
     letters = [c.upper() for c in name if c.isalnum()]
     return "-".join(letters)
 
 
 def read_back(
-    kind: ActionKind, fields: BaseModel, *, spell_names: frozenset[str] = frozenset()
+    kind: ActionKind,
+    fields: BaseModel,
+    *,
+    spell_names: frozenset[str] = frozenset(),
+    people: dict[str, str] | None = None,
 ) -> str:
     """Server-written read-back. The agent is told to speak it word for word.
 
@@ -105,14 +113,14 @@ def read_back(
         f: SpendExceptionFields = fields  # type: ignore[assignment]
         body = (
             f"Log a spend exception: {rupees_in_words(f.amount_inr)}, {format_inr(f.amount_inr)}"
-            f" rupees, to {name(f.vendor)}, for {f.category}. Reason: {f.justification}."
+            f" rupees, to {name(f.vendor)}, for {f.category}. Reason: {_clean(f.justification)}."
             f" Under clause {f.clause_id}."
         )
     elif kind is ActionKind.FILE_COMPLIANCE_TICKET:
         t: ComplianceTicketFields = fields  # type: ignore[assignment]
         body = (
             f"File a {t.severity} severity {t.category.replace('_', ' ')} compliance ticket:"
-            f" {t.summary}. Under clause {t.clause_id}."
+            f" {_clean(t.summary)}. Under clause {t.clause_id}."
         )
     else:
         a: ApprovalRequestFields = fields  # type: ignore[assignment]
@@ -121,8 +129,9 @@ def read_back(
             if a.amount_inr
             else ""
         )
+        approver = (people or {}).get(a.approver_id, a.approver_id)
         body = (
-            f"Send an approval request to {a.approver_id}{amount} about {a.subject}:"
-            f" {a.summary}. Under clause {a.clause_id}. The approver decides, not me."
+            f"Send an approval request to {approver}{amount} about {a.subject}:"
+            f" {_clean(a.summary)}. Under clause {a.clause_id}. The approver decides, not me."
         )
     return f"{body} Say confirm to go ahead, or tell me what to change."

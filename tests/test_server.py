@@ -1,0 +1,135 @@
+"""HTTP and WebSocket API with the fake model. No network."""
+
+import dataclasses
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import load_settings
+from app.server import build_runtime, create_app
+
+
+def make_client(**settings_changes):
+    settings = dataclasses.replace(load_settings(), **settings_changes)
+    rt = build_runtime(settings=settings, model_mode="fake")
+    return TestClient(create_app(rt)), rt
+
+
+def recv_until(ws, predicate, limit=60):
+    seen = []
+    for _ in range(limit):
+        event = ws.receive_json()
+        seen.append(event)
+        if predicate(event):
+            return event, seen
+    raise AssertionError(f"condition not met; saw {[e['type'] for e in seen]}")
+
+
+def test_pages_and_config():
+    client, _ = make_client()
+    assert client.get("/").status_code == 200
+    assert client.get("/approver").status_code == 200
+    assert client.get("/static/app.js").status_code == 200
+    cfg = client.get("/api/config").json()
+    assert cfg["model"] == "fake"
+    assert len(cfg["employees"]) == 8
+    assert client.get("/api/clauses/PRC-4.2").json()["clause_id"] == "PRC-4.2"
+    assert client.get("/api/clauses/XYZ-1").status_code == 404
+
+
+def test_full_flow_over_websocket():
+    client, rt = make_client()
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start", "employee_id": "E101"})
+        ready = ws.receive_json()
+        assert ready["type"] == "ready" and ready["employee"]["id"] == "E101"
+        ws.send_json(
+            {
+                "type": "text",
+                "text": "/say Line 2 is down. Log a spend exception for "
+                "2.3 lakh with Deccan Hydraulics.",
+            }
+        )
+        pending, _ = recv_until(ws, lambda e: e.get("pending", {}).get("voice_ready"))
+        assert pending["pending"]["fields"]["vendor"] == "Deccan Hydraulics"
+        ws.send_json({"type": "text", "text": "confirm"})  # typed: must not commit
+        ws.send_json({"type": "text", "text": "/say confirm"})  # simulated speech: commits
+        done, seen = recv_until(ws, lambda e: e["type"] == "gate" and e["outcome"] == "committed")
+        assert done["reference"] == "SE-0001"
+        assert done["record"]["confirmed_by"] == "user_audio_transcription"
+        ws.send_json({"type": "end"})
+    records = client.get("/api/records").json()["records"]
+    assert [r["reference"] for r in records] == ["SE-0001"]
+    audit = client.get("/api/audit").json()["rows"]
+    assert any(r["event"] == "commit" for r in audit)
+
+
+def test_approver_flow_over_http():
+    client, rt = make_client()
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start", "employee_id": "E101"})
+        ws.receive_json()
+        ws.send_json(
+            {
+                "type": "text",
+                "text": "/say Raise an approval request for the 4.2 lakh Brightline Tools invoice.",
+            }
+        )
+        recv_until(ws, lambda e: e.get("pending", {}).get("voice_ready"))
+        ws.send_json({"type": "text", "text": "/say confirm"})
+        done, _ = recv_until(
+            ws, lambda e: e["type"] == "gate" and e["outcome"] == "submitted_for_approval"
+        )
+        ref = done["reference"]
+    rows = client.get("/api/approvals", params={"approver_id": "E201"}).json()["approvals"]
+    assert rows[0]["reference"] == ref and rows[0]["status"] == "awaiting_approver"
+    wrong = client.post(
+        f"/api/approvals/{ref}/decide", json={"approver_id": "E202", "approve": True}
+    )
+    assert wrong.status_code == 409
+    ok = client.post(f"/api/approvals/{ref}/decide", json={"approver_id": "E201", "approve": True})
+    assert ok.json()["outcome"] == "approved"
+
+
+def test_access_code_is_enforced():
+    client, _ = make_client(demo_access_code="larkspur-demo")
+    assert client.get("/api/records").status_code == 403
+    assert client.get("/api/records", params={"code": "larkspur-demo"}).status_code == 200
+    assert client.post("/api/reset", json={"code": "nope"}).status_code == 403
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start", "employee_id": "E101", "code": "wrong"})
+        assert ws.receive_json()["message"] == "wrong access code"
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start", "employee_id": "E101", "code": "larkspur-demo"})
+        assert ws.receive_json()["type"] == "ready"
+
+
+def test_sessions_per_hour_limit():
+    client, _ = make_client(max_sessions_per_hour=2)
+    for _ in range(2):
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "start", "employee_id": "E102"})
+            assert ws.receive_json()["type"] == "ready"
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start", "employee_id": "E102"})
+        assert ws.receive_json()["message"] == "demo is busy, try later"
+
+
+@pytest.mark.parametrize("employee", ["", "E999", "<script>"])
+def test_unknown_employee_rejected(employee):
+    client, _ = make_client()
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start", "employee_id": employee})
+        assert ws.receive_json()["message"] == "unknown employee"
+
+
+def test_reset_clears_records():
+    client, rt = make_client()
+    rt.gate.propose(
+        "S",
+        "E101",
+        "file_compliance_ticket",
+        {"category": "data_sharing", "summary": "x", "severity": "low", "clause_id": "DSH-3.1"},
+    )
+    assert client.post("/api/reset", json={}).json() == {"ok": True}
+    assert rt.store.open_pending("S") is None

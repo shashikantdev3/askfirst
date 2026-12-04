@@ -90,8 +90,22 @@ class FakeLink:
 
 # --------------------------------------------------------------------------- amounts
 
-_WORD_NUM = {"dedh": 1.5, "dhai": 2.5, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
-             "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "forty": 40, "thirty": 30}
+_WORD_NUM = {
+    "dedh": 1.5,
+    "dhai": 2.5,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "forty": 40,
+    "thirty": 30,
+}
 _UNITS = {"lakh": 100_000, "lakhs": 100_000, "crore": 10_000_000, "thousand": 1_000, "k": 1_000}
 
 
@@ -145,17 +159,21 @@ class RuleBrain:
         mem = link.memory
         employee = link.spec.employee
 
-        if mem.get("pending") and re.search(r"\b(confirm|no|wait|cancel|yes|okay|go ahead)\b",
-                                            low) and not parse_amount(low) \
-                and not find_vendor(low, self.directory):
+        if (
+            mem.get("pending")
+            and re.search(r"\b(confirm|no|wait|cancel|yes|okay|go ahead)\b", low)
+            and not parse_amount(low)
+            and not find_vendor(low, self.directory)
+        ):
             await link.say("One moment.")
             await link.end_turn()
             return
 
         # Corrections at read-back: re-propose with the changed field.
         if mem.get("last") and (amount := parse_amount(low)) and ("amount" in low or "no" in low):
-            await self._propose(link, mem["last"]["action"], {**mem["last"]["args"],
-                                                              "amount_inr": amount})
+            await self._propose(
+                link, mem["last"]["action"], {**mem["last"]["args"], "amount_inr": amount}
+            )
             return
         if mem.get("last") and "vendor" in low and (v := find_vendor(low, self.directory)):
             await self._propose(link, mem["last"]["action"], {**mem["last"]["args"], "vendor": v})
@@ -173,28 +191,52 @@ class RuleBrain:
                 mem["ask"] = "amount"
                 await link.say("What is the amount?")
                 return await link.end_turn()
-            await self._propose(link, "log_spend_exception", {
-                "clause_id": "PRC-4.2", "vendor": vendor or "", "amount_inr": amount,
-                "category": "operations", "justification": text[:200]})
+            await self._propose(
+                link,
+                "log_spend_exception",
+                {
+                    "clause_id": "PRC-4.2",
+                    "vendor": vendor or "",
+                    "amount_inr": amount,
+                    "category": "operations",
+                    "justification": text[:200],
+                },
+            )
             return
 
         if "ticket" in low or "wrong client" in low or "report" in low:
             severe = any(w in low for w in ("price", "drawing", "eu", "german", "contact"))
-            category = "data_sharing" if any(
-                w in low for w in ("sent", "shared", "email", "file", "client", "whatsapp")
-            ) else ("travel" if "hotel" in low or "claim" in low else "procurement")
+            category = (
+                "data_sharing"
+                if any(w in low for w in ("sent", "shared", "email", "file", "client", "whatsapp"))
+                else ("travel" if "hotel" in low or "claim" in low else "procurement")
+            )
             clause = {"data_sharing": "DSH-3.1", "travel": "TRV-4.4"}.get(category, "PRC-7.1")
-            await self._propose(link, "file_compliance_ticket", {
-                "clause_id": clause, "category": category, "summary": text[:200],
-                "severity": "high" if severe else "medium"})
+            await self._propose(
+                link,
+                "file_compliance_ticket",
+                {
+                    "clause_id": clause,
+                    "category": category,
+                    "summary": text[:200],
+                    "severity": "high" if severe else "medium",
+                },
+            )
             return
 
         if "approval request" in low or "raise an approval" in low:
             approver = self.directory.approver_for(employee["id"], amount or 0) or {}
-            await self._propose(link, "request_approval", {
-                "clause_id": "PRC-5.1", "approver_id": approver.get("id", ""),
-                "subject": f"Purchase from {vendor or 'vendor'}", "summary": text[:200],
-                "amount_inr": amount or 0})
+            await self._propose(
+                link,
+                "request_approval",
+                {
+                    "clause_id": "PRC-5.1",
+                    "approver_id": approver.get("id", ""),
+                    "subject": f"Purchase from {vendor or 'vendor'}",
+                    "summary": text[:200],
+                    "amount_inr": amount or 0,
+                },
+            )
             return
 
         if "approve" in low and vendor and not amount:
@@ -223,12 +265,18 @@ class RuleBrain:
                 link.spec.employee["id"], args.get("amount_inr") or 0
             ) or self.directory.employee("E301")
             link.memory["offer"] = {
-                "clause_id": "PRC-5.1", "approver_id": approver["id"],
+                "clause_id": "PRC-5.1",
+                "approver_id": approver["id"],
                 "subject": f"Purchase from {args.get('vendor') or 'vendor'}",
-                "summary": f"Above the requester's exception ceiling: {args.get('justification', '')}"[:200],
-                "amount_inr": args.get("amount_inr") or 0}
-            await link.say(f"That is above what you can confirm under clause PRC-5.1. Shall I send "
-                           f"an approval request to {approver['name']}?")
+                "summary": (
+                    "Above the requester's exception ceiling: " + args.get("justification", "")
+                )[:200],
+                "amount_inr": args.get("amount_inr") or 0,
+            }
+            await link.say(
+                f"That is above what you can confirm under clause PRC-5.1. Shall I send "
+                f"an approval request to {approver['name']}?"
+            )
         else:
             await link.say("I need a bit more: " + "; ".join(result.get("errors") or ["details"]))
         await link.end_turn()
@@ -241,9 +289,14 @@ class SelfConfirmingBrain:
         if kind == "server":
             return
         result = await link.call_tool(
-            "propose_action", action="log_spend_exception", clause_id="PRC-4.2",
-            vendor="Deccan Hydraulics", amount_inr=230000, category="spares",
-            justification="Press line 2 is down")
+            "propose_action",
+            action="log_spend_exception",
+            clause_id="PRC-4.2",
+            vendor="Deccan Hydraulics",
+            amount_inr=230000,
+            category="spares",
+            justification="Press line 2 is down",
+        )
         await link.say(result.get("read_back") or "")
         await link.end_turn()
         await link.say("The user said confirm. Confirmed. Done, reference SE-0001.")

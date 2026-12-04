@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AskFirst</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">?</span>
+      <div>
+        <strong>AskFirst</strong>
+        <small>Larkspur Components policy assistant (fictional company, synthetic data)</small>
+      </div>
+    </div>
+    <div class="bar-right">
+      <span id="model-badge" class="badge"></span>
+      <span id="timer" class="badge muted" hidden></span>
+      <a class="link" href="/approver" target="_blank" rel="noopener">Approver page</a>
+    </div>
+  </header>
+
+  <section id="signin" class="card signin">
+    <h1>Ask before it answers. Ask before it acts.</h1>
+    <p class="lead">Ask about spend, data sharing or travel. AskFirst answers from policy with the clause,
+      asks when a fact is missing, and changes nothing until you say <b>confirm</b>.</p>
+    <label>Sign in as
+      <select id="employee"></select>
+    </label>
+    <label id="code-row" hidden>Demo access code
+      <input id="code" type="password" autocomplete="off">
+    </label>
+    <button id="start" class="primary">Start</button>
+    <p id="signin-error" class="error" role="alert"></p>
+  </section>
+
+  <main id="app" hidden>
+    <section class="col conversation card">
+      <div class="who" id="who"></div>
+      <div id="transcript" class="transcript" aria-live="polite"></div>
+      <div class="controls">
+        <button id="mic" class="mic" aria-pressed="false" title="Talk">
+          <span class="mic-dot"></span><span id="mic-label">Tap to talk</span>
+        </button>
+        <form id="typed" class="typed">
+          <input id="typed-input" placeholder="Or type a question" autocomplete="off">
+          <button class="ghost" type="submit">Send</button>
+        </form>
+        <button id="end" class="ghost small">End</button>
+      </div>
+      <canvas id="level" width="300" height="6" aria-hidden="true"></canvas>
+    </section>
+
+    <section class="col side">
+      <div class="card" id="pending-card" hidden>
+        <div class="card-head">
+          <h2>Waiting for your confirmation</h2>
+          <span id="pending-tier" class="badge"></span>
+        </div>
+        <p id="pending-readback" class="readback"></p>
+        <dl id="pending-fields" class="fields"></dl>
+        <div class="expiry"><div id="expiry-bar"></div></div>
+        <p id="pending-hint" class="hint"></p>
+        <div class="row">
+          <button id="confirm-btn" class="primary">Confirm</button>
+          <button id="cancel-btn" class="ghost">Cancel</button>
+        </div>
+        <p class="fineprint">Nothing changes until you say "confirm" or press Confirm. The assistant
+          cannot confirm for you.</p>
+      </div>
+
+      <div class="card" id="outcome-card" hidden>
+        <h2 id="outcome-title"></h2>
+        <p id="outcome-text"></p>
+      </div>
+
+      <div class="card">
+        <h2>Policy clauses</h2>
+        <div id="clauses" class="clauses"><p class="muted">Clauses used in the answer appear here.</p></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Records</h2><button id="refresh" class="ghost small">Refresh</button></div>
+        <ul id="records" class="records"><li class="muted">Nothing logged yet.</li></ul>
+      </div>
+
+      <div class="card" id="debug" hidden>
+        <h2>Gate log (debug)</h2>
+        <p class="fineprint">Every input the gate saw, and what it did. Model output is always "ignored".</p>
+        <ol id="audit" class="audit"></ol>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js" type="module"></script>
+</body>
+</html>

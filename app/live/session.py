@@ -194,8 +194,14 @@ class LiveSession:
                 self._said_since_propose = 0
             await self.emit({"type": "pending", "pending": self._card(pending)})
         else:
-            await self.emit({"type": "gate", "outcome": out["status"],
-                             "message": out["instruction"], "errors": out.get("errors")})
+            await self.emit(
+                {
+                    "type": "gate",
+                    "outcome": out["status"],
+                    "message": out["instruction"],
+                    "errors": out.get("errors"),
+                }
+            )
         return out
 
     def _card(self, pending) -> dict[str, Any]:
@@ -210,9 +216,11 @@ class LiveSession:
 
     async def start(self) -> None:
         view = self.directory.employee_view(self.employee_id)
-        vocabulary = sorted(self.directory.vendors) + [
-            e["name"] for e in self.directory.employees.values()
-        ] + ["lakh", "crore", "spend exception", "compliance ticket"]
+        vocabulary = (
+            sorted(self.directory.vendors)
+            + [e["name"] for e in self.directory.employees.values()]
+            + ["lakh", "crore", "spend exception", "compliance ticket"]
+        )
         spec = SessionSpec(
             session_id=self.session_id,
             employee=view,
@@ -247,8 +255,9 @@ class LiveSession:
         kind = msg.get("type")
         if kind == "text" and msg.get("text", "").strip():
             text = msg["text"].strip()[:500]
-            await self.emit({"type": "transcript", "role": "user", "text": text, "final": True,
-                             "typed": True})
+            await self.emit(
+                {"type": "transcript", "role": "user", "text": text, "final": True, "typed": True}
+            )
             await self._send_model(f"{TYPED_PREFIX} {text}")
         elif kind == "confirm":
             result = self.gate.on_button_confirm(
@@ -267,8 +276,9 @@ class LiveSession:
                 await self.emit_audio(data)
             case UserTranscript(text=text, finished=finished):
                 self._user_buf += text or ""
-                await self.emit({"type": "transcript", "role": "user", "text": self._user_buf,
-                                 "final": False})
+                await self.emit(
+                    {"type": "transcript", "role": "user", "text": self._user_buf, "final": False}
+                )
                 if finished:
                     await self._flush_user()
             case AgentTranscript(text=text, finished=finished):
@@ -277,8 +287,15 @@ class LiveSession:
                     self._agent_buf += text
                     if self._awaiting_read_back:
                         self._said_since_propose += len(text)
-                await self.emit({"type": "transcript", "role": "agent", "text": self._agent_buf,
-                                 "final": False, "clauses": clause_ids_in(self._agent_buf)})
+                await self.emit(
+                    {
+                        "type": "transcript",
+                        "role": "agent",
+                        "text": self._agent_buf,
+                        "final": False,
+                        "clauses": clause_ids_in(self._agent_buf),
+                    }
+                )
                 if finished:
                     await self._flush_agent()
             case TurnComplete(idle=idle):
@@ -287,8 +304,12 @@ class LiveSession:
                 if self._awaiting_read_back and self._said_since_propose >= MIN_READ_BACK_CHARS:
                     action_id, self._awaiting_read_back = self._awaiting_read_back, None
                     self.gate.mark_read_back(self.session_id, action_id)
-                    await self.emit({"type": "pending",
-                                     "pending": self._card(self.gate.store.get_pending(action_id))})
+                    await self.emit(
+                        {
+                            "type": "pending",
+                            "pending": self._card(self.gate.store.get_pending(action_id)),
+                        }
+                    )
                 await self.emit({"type": "turn_complete", "idle": idle})
             case Interrupted():
                 await self._flush_agent()
@@ -309,19 +330,29 @@ class LiveSession:
         if not text:
             return
         self.gate.on_model_output(self.session_id, text)
-        await self.emit({"type": "transcript", "role": "agent", "text": text, "final": True,
-                         "clauses": clause_ids_in(text)})
+        await self.emit(
+            {
+                "type": "transcript",
+                "role": "agent",
+                "text": text,
+                "final": True,
+                "clauses": clause_ids_in(text),
+            }
+        )
 
     async def _after_gate(self, result: GateResult, via: str) -> None:
         if result.outcome is Outcome.IGNORED:
             return
-        if result.action_id and result.outcome is not Outcome.HELD:
-            if self._awaiting_read_back == result.action_id and result.outcome in (
-                Outcome.CANCELLED, Outcome.COMMITTED, Outcome.SUBMITTED_FOR_APPROVAL
-            ):
-                self._awaiting_read_back = None
-        event = {"type": "gate", "outcome": str(result.outcome), "message": result.message,
-                 "reference": result.reference, "via": via}
+        closed = (Outcome.CANCELLED, Outcome.COMMITTED, Outcome.SUBMITTED_FOR_APPROVAL)
+        if result.action_id == self._awaiting_read_back and result.outcome in closed:
+            self._awaiting_read_back = None
+        event = {
+            "type": "gate",
+            "outcome": str(result.outcome),
+            "message": result.message,
+            "reference": result.reference,
+            "via": via,
+        }
         if result.pending:
             event["pending"] = self._card(self.gate.store.get_pending(result.action_id))
         if result.reference:

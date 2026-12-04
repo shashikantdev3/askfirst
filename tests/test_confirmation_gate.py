@@ -388,3 +388,26 @@ def test_every_decision_is_audited(gate, audit):
     assert ("model_output", "ignored", "model_output") in events
     assert ("user_reply", "held", "user_audio_transcription") in events
     assert ("commit", "committed", "user_audio_transcription") in events
+
+
+def test_read_back_has_no_double_punctuation(gate):
+    result = gate.propose(
+        "S1", "E101", "log_spend_exception", {**SPEND, "justification": "Line is down."}
+    )
+    assert ".." not in result.read_back
+
+
+def test_utterances_before_read_back_change_nothing(gate, store):
+    """A late transcription of the request itself must not use up the re-ask or cancel."""
+    p = gate.propose("S1", "E101", "log_spend_exception", SPEND)
+    for text in ("yes please log it", "go ahead", "no wait, log a spend exception", "no"):
+        assert gate.on_user_transcript("S1", text).outcome is Outcome.IGNORED
+    assert store.get_pending(p.action_id).state is PendingState.PROPOSED
+    assert store.get_pending(p.action_id).reasks == 0
+    gate.mark_read_back("S1", p.action_id)
+    assert gate.on_user_transcript("S1", "confirm").outcome is Outcome.COMMITTED
+
+
+def test_approval_read_back_names_the_approver(gate):
+    a = gate.propose("S1", "E101", "request_approval", APPROVAL)
+    assert "Ravi Menon, director" in a.read_back or "Ravi Menon" in a.read_back

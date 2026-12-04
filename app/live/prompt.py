@@ -51,10 +51,14 @@ How you work:
 
 
 def build_instruction(employee_view: dict[str, Any]) -> str:
-    chain = ", ".join(
-        f"{b['name']} ({b['title']}, id {b['id']}, limit INR {format_inr(b['approval_limit_inr'])})"
-        for b in employee_view.get("reporting_line", [])
-    ) or "none"
+    chain = (
+        ", ".join(
+            f"{b['name']} ({b['title']}, id {b['id']}, "
+            f"limit INR {format_inr(b['approval_limit_inr'])})"
+            for b in employee_view.get("reporting_line", [])
+        )
+        or "none"
+    )
     return INSTRUCTION.format(
         name=employee_view["name"],
         title=employee_view["title"],

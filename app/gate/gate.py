@@ -165,6 +165,14 @@ class ConfirmationGate:
             **kw,
         )
 
+    def _people(self, fields: Any) -> dict[str, str]:
+        approver = getattr(fields, "approver_id", None)
+        emp = self.get_employee(approver) if approver else None
+        if not emp:
+            return {}
+        title = emp.get("title") or emp.get("role", "")
+        return {approver: f"{emp['name']}, {title}" if title else emp["name"]}
+
     # ------------------------------------------------------------------ propose
 
     def propose(
@@ -259,7 +267,9 @@ class ConfirmationGate:
             fields=fields.model_dump(mode="json"),
             fields_hash=digest,
             tier=tier,
-            read_back=read_back(action_kind, fields, spell_names=spell_names),
+            read_back=read_back(
+                action_kind, fields, spell_names=spell_names, people=self._people(fields)
+            ),
             created_at=now,
             expires_at=now + self.ttl,
         )
@@ -340,6 +350,12 @@ class ConfirmationGate:
             text=text[:200],
             fields_hash=pending.fields_hash,
         )
+
+        if pending.state is PendingState.PROPOSED and reply is not Reply.CONFIRM:
+            # The read-back has not been spoken yet, so this utterance cannot be a reply to it
+            # (for example a late transcription of the request itself). It changes nothing.
+            self._log("user_reply", Outcome.IGNORED, **log)
+            return self._result(Outcome.IGNORED, "", pending)
 
         if reply is Reply.CONFIRM:
             if pending.state is not PendingState.READ_BACK:
@@ -428,8 +444,13 @@ class ConfirmationGate:
         if not pending or pending.action_id != action_id:
             return GateResult(Outcome.NO_PENDING, "Nothing to cancel.")
         p = self.store.set_state(action_id, PendingState.CANCELLED)
-        self._log("button", Outcome.CANCELLED, session_id=session_id, source=Source.BUTTON,
-                  action_id=action_id)
+        self._log(
+            "button",
+            Outcome.CANCELLED,
+            session_id=session_id,
+            source=Source.BUTTON,
+            action_id=action_id,
+        )
         return self._result(Outcome.CANCELLED, "Cancelled with the on-screen button.", p)
 
     # ------------------------------------------------------------------ commit

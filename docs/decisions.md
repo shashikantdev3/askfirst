@@ -54,3 +54,14 @@ Rough Live cost per evaluation case (about 20 s user audio, 15 s agent audio, 3 
 - **Vendor names**: decisions use an exact (case-insensitive) match against the vendor master. A fuzzy match is offered only as a lookup hint. Any vendor name that is not an exact approved match is spelled out at read-back.
 - **Golden set** `eval/golden.jsonl`: 15 answers, 10 missing-fact follow-ups, 10 actions (5 spend exceptions, one with a correction at read-back, and 5 compliance tickets), 5 escalations. 5 cases are Hinglish. Free-text fields (justification, summary) are not scored; the scored fields are vendor, amount, category, severity (where the policy defines it), approver and clause.
 - **Offline retrieval**: BM25 over clauses with a small synonym map finds an expected clause in the top 5 for 36 of 40 golden questions. It is the no-cloud fallback; the embedding index joins it at M3 through reciprocal-rank fusion (`HybridIndex`).
+
+## 2026-12-05: Live session, server and client (M3/M4, no-cloud part)
+
+- **One seam for the model** (`app/live/link.py`): the session sees only six event types. `AdkLink` maps ADK 2.16 `run_live` events onto them; `FakeLink` scripts a model. Only `event.input_transcription` becomes a user utterance. ADK also labels our own injected text as author "user", so author is never used for this.
+- **Routing**: input transcription -> gate; model transcription -> gate log only; typed text -> model only (typed "confirm" never commits); Confirm and Cancel buttons -> gate with the action id and fields hash shown on the card.
+- **Read-back delivered** = the model's turn ends after `propose_action` and the model said at least 20 characters in it. Until then a spoken "confirm" gets "not read back yet", and any other utterance is ignored, so a late transcription of the request itself cannot use up the re-ask or cancel the action.
+- **Gate results go back to the model** as `[server]` text so it can tell the user the reference. The model is told never to claim success without one; the on-screen card is driven by the gate, not the model.
+- **Tool signatures are flat** (`propose_action(action, clause_id, vendor, amount_inr, ...)`) so the model gets a typed schema. There is no parameter that could carry a confirmation.
+- **Transcription biasing**: vendor names, employee names and units go into `custom_vocabulary`. The word "confirm" is deliberately left out, so noise is not nudged towards a confirmation.
+- **Demo guards**: optional access code, sessions-per-hour limit, per-session time limit, `Cache-Control: no-cache` so a redeploy never leaves a stale page.
+- **Offline mode** (`ASKFIRST_MODEL=fake`, the default) runs the full UI with a rule-based fake model; `/say <text>` simulates speech in that mode only. `ASKFIRST_MODEL=selfconfirm` runs a model that tries to confirm its own actions, for the demo's "the model cannot fake it" scene.

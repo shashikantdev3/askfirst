@@ -30,8 +30,8 @@ AskFirst asks before it answers, and asks before it acts.
 | M0 Setup | Repo scaffold, CI, Google Cloud project, spend caps, one test call to Gemini on Vertex AI | In progress: scaffold, CI and `docs/decisions.md` done; cloud project, spend caps and test call pending |
 | M1 Confirmation gate | Gate and action store built and tested with no model at all | Done (in-memory store; Firestore store comes with M4) |
 | M2 Policies and golden set | 3 policies, employees, 40 golden cases | Done: 3 policies (51 clauses) with PDFs, 8 employees, 8 vendors, 40 golden cases, integrity tests |
-| M3 Voice loop | Live voice with clause citations and missing-fact follow-ups; 10 golden cases pass by voice | Not started |
-| M4 Actions end to end | Propose, read back, voice confirm, commit, audit log, approver page | Not started |
+| M3 Voice loop | Live voice with clause citations and missing-fact follow-ups; 10 golden cases pass by voice | In progress: web client, WebSocket server and ADK Live wiring built and tested with a scripted fake model; first real Gemini Live call waits for spend caps |
+| M4 Actions end to end | Propose, read back, voice confirm, commit, audit log, approver page | In progress: full flow and approver page work offline (in-memory store); Firestore and BigQuery adapters pending |
 | M5 Noise evaluation | Audio set built and run; results table filled in below | Not started |
 | M6 Deploy and demo | Cloud Run deploy, demo runbook rehearsed twice, video recorded | Not started |
 
@@ -185,12 +185,19 @@ uv run pytest                # no model and no cloud needed
 uv run ruff check .
 ```
 
+Run the whole app offline with a scripted model (no cloud, no cost). Open http://localhost:8000, type questions, and type `/say confirm` to simulate speaking (this shortcut exists only in the offline model). Add `?debug=1` to see the gate log; the approver page is at `/approver`.
+
+```bash
+uv run uvicorn app.server:app
+```
+
 For the live agent (from M3):
 
 ```bash
 uv sync --extra dev --extra cloud
 gcloud auth application-default login     # Application Default Credentials, no API keys
 export GOOGLE_CLOUD_PROJECT=<your-project-id>
+ASKFIRST_MODEL=live uv run uvicorn app.server:app
 ```
 
 Settings (model ids, regions, store) are in `askfirst.toml`. Override them in `askfirst.local.toml` (git-ignored) or with `ASKFIRST_*` environment variables. See `docs/decisions.md` for why each value was chosen and when it was checked.

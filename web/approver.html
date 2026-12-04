@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AskFirst approvals</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">?</span>
+      <div><strong>AskFirst approvals</strong>
+        <small>High-risk cases go to a person. The assistant and the requester cannot approve them.</small></div>
+    </div>
+    <a class="link" href="/">Back to the assistant</a>
+  </header>
+  <div class="wrap">
+    <section class="card">
+      <div class="row" style="flex-wrap: wrap; align-items: end; gap: 1rem;">
+        <label>Signed in as approver <select id="approver"></select></label>
+        <label id="code-row" hidden>Demo access code <input id="code" type="password" autocomplete="off"></label>
+        <button id="load" class="ghost">Refresh</button>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Approval requests</h2>
+      <table class="approvals">
+        <thead><tr><th>Reference</th><th>Request</th><th>From</th><th>Status</th><th></th></tr></thead>
+        <tbody id="rows"><tr><td colspan="5" class="muted">No requests.</td></tr></tbody>
+      </table>
+      <p id="msg" class="fineprint" role="status"></p>
+    </section>
+  </div>
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const inr = (n) => Number(n).toLocaleString("en-IN");
+
+const cfg = await (await fetch("/api/config")).json();
+for (const e of cfg.employees.filter((e) => e.role !== "team_lead")) {
+  const o = document.createElement("option");
+  o.value = e.id; o.textContent = `${e.name}, ${e.title} (${e.id})`;
+  $("approver").append(o);
+}
+$("approver").value = params.get("as") || "E201";
+$("code-row").hidden = !cfg.needs_code;
+$("code").value = params.get("code") || "";
+
+let lastKey = "";
+async function load() {
+  const q = new URLSearchParams({ approver_id: $("approver").value, code: $("code").value });
+  const r = await fetch(`/api/approvals?${q}`);
+  const tbody = $("rows");
+  if (!r.ok) { $("msg").textContent = "Access code needed."; return; }
+  const { approvals } = await r.json();
+  const key = $("approver").value + JSON.stringify(approvals.map((a) => [a.reference, a.status]));
+  if (key === lastKey) return;  // redraw only on change, so buttons stay put while clicked
+  lastKey = key;
+  tbody.replaceChildren();
+  if (!approvals.length) {
+    const tr = document.createElement("tr"); const td = document.createElement("td");
+    td.colSpan = 5; td.className = "muted"; td.textContent = "No requests for this approver."; tr.append(td); tbody.append(tr);
+  }
+  for (const a of approvals) {
+    const tr = document.createElement("tr");
+    const f = a.fields;
+    const cells = [
+      a.reference,
+      `${f.subject}${f.amount_inr ? `, Rs ${inr(f.amount_inr)}` : ""}. ${f.summary} (clause ${f.clause_id})`,
+      a.requester_name,
+    ];
+    for (const c of cells) { const td = document.createElement("td"); td.textContent = c; tr.append(td); }
+    const st = document.createElement("td"); const span = document.createElement("span");
+    span.className = `status ${a.status}`; span.textContent = a.status.replace(/_/g, " "); st.append(span); tr.append(st);
+    const act = document.createElement("td");
+    if (a.status === "awaiting_approver") {
+      for (const [label, approve, cls] of [["Approve", true, "primary"], ["Reject", false, "ghost"]]) {
+        const b = document.createElement("button"); b.className = `${cls} small`; b.textContent = label;
+        b.onclick = () => decide(a.reference, approve); act.append(b, " ");
+      }
+    }
+    tr.append(act);
+    tbody.append(tr);
+  }
+}
+
+async function decide(reference, approve) {
+  const r = await fetch(`/api/approvals/${encodeURIComponent(reference)}/decide`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ approver_id: $("approver").value, approve, code: $("code").value }),
+  });
+  $("msg").textContent = (await r.json()).message;
+  load();
+}
+
+$("load").onclick = load;
+$("approver").onchange = load;
+load();
+setInterval(load, 3000);
+</script>
+</body>
+</html>
