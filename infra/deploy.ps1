@@ -25,7 +25,7 @@ if (-not $SkipIam) {
   # Source deploys build with the default compute service account; new projects need this role.
   $num = gcloud projects describe $Project --format "value(projectNumber)"
   gcloud projects add-iam-policy-binding $Project --member "serviceAccount:$num-compute@developer.gserviceaccount.com" --role "roles/run.builder" --condition None | Out-Null
-  foreach ($role in @("roles/aiplatform.user", "roles/datastore.user", "roles/bigquery.dataEditor", "roles/bigquery.jobUser", "roles/logging.logWriter")) {
+  foreach ($role in @("roles/aiplatform.user", "roles/datastore.user", "roles/bigquery.dataEditor", "roles/bigquery.jobUser", "roles/logging.logWriter", "roles/discoveryengine.viewer")) {
     gcloud projects add-iam-policy-binding $Project --member "serviceAccount:$sa" --role $role --condition None | Out-Null
   }
 }
@@ -44,6 +44,6 @@ gcloud run deploy $Service `
   --session-affinity `
   --min-instances $MinInstances `
   --max-instances $MaxInstances `
-  --set-env-vars "GOOGLE_CLOUD_PROJECT=$Project,ASKFIRST_PROJECT=$Project,ASKFIRST_DEMO_CODE=$code,ASKFIRST_MAX_SESSIONS_PER_HOUR=30,ASKFIRST_SESSION_LIMIT=600"
+  --set-env-vars "GOOGLE_CLOUD_PROJECT=$Project,ASKFIRST_PROJECT=$Project,ASKFIRST_DEMO_CODE=$code,ASKFIRST_MAX_SESSIONS_PER_HOUR=6,ASKFIRST_SESSION_LIMIT=600"
 
 gcloud run services describe $Service --project $Project --region $Region --format "value(status.url)"

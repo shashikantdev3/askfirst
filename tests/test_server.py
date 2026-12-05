@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import load_settings
-from app.server import build_runtime, create_app
+from app.server import BUSY_MESSAGE, build_runtime, create_app
 
 
 def make_client(**settings_changes):
@@ -122,7 +122,7 @@ def test_sessions_per_hour_limit():
             assert ws.receive_json()["type"] == "ready"
     with client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "start", "employee_id": "E102"})
-        assert ws.receive_json()["message"] == "demo is busy, try later"
+        assert ws.receive_json()["message"] == BUSY_MESSAGE
 
 
 @pytest.mark.parametrize("employee", ["", "E999", "<script>"])

@@ -32,7 +32,7 @@ Sign in as **Shashikant Dev (E101)**, a manager: limit 2,00,000, exception ceili
 | Symptom | Do this |
 |---|---|
 | No answer after 5 s | Tap the mic off and on; if still silent, reload the page (session restarts, data stays) |
-| "demo is busy" | The sessions-per-hour limit was hit; wait or raise `ASKFIRST_MAX_SESSIONS_PER_HOUR` |
+| "The live demo is limited to keep costs low" | The sessions-per-hour limit (6 on the deployed service) was hit; wait, or raise `ASKFIRST_MAX_SESSIONS_PER_HOUR` for a rehearsal |
 | Model says "done" but the card does not | Trust the card. The gate decides; say so, it is a good moment |
 | Mic blocked | Use the typed box for questions and the Confirm button for actions (same gate) |
 | Network down | Play the recorded video |

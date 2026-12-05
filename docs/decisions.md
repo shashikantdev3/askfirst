@@ -89,14 +89,14 @@ Checked on Google's official pages on 2026-12-05. "Vertex AI Search" is now "Age
 
 ### Decisions
 
-- **Grounding (planned, not built; for now an in-process BM25 index serves all retrieval)**: Agent Search data store in `global`, one uploaded chunk per clause (chunk id = clause id), Standard edition, plain search with no generated answer. Expected cost: about zero inside the free 10,000 queries. The in-memory index stays as the offline, test and fallback path. The search runs in `global`, so we do not claim the data stays in India.
+- **Grounding (built 6 Dec, as below)**: a structured Agent Search data store in `global` with one document per clause (id = clause id with "." as "_"; fields clause_id, policy, section, text, all searchable), instead of "bring your own chunks" (Preview): same effect, one hit per clause, on a GA path. The text agent fuses it with BM25 (reciprocal rank); the voice agent keeps BM25 because one Agent Search query took about 0.9 s from Pune. Measured in the README (retrieval and end to end). Original plan: one uploaded chunk per clause (chunk id = clause id), Standard edition, plain search with no generated answer. Expected cost: about zero inside the free 10,000 queries. The in-memory index stays as the offline, test and fallback path. The search runs in `global`, so we do not claim the data stays in India.
 - **Gemini Enterprise app**: `global` location, Agent Runtime in asia-south1, the text root agent and the case summariser on `gemini-3.5-flash` (global endpoint). On 5 Dec the text agent on `gemini-3.1-flash-lite` misread the exception count it had just looked up (eval case G26), and only `gemini-3.1-flash-lite` and `gemini-3.5-flash` are callable for this project on the global endpoint, so the text model moved to `gemini-3.5-flash`. Depends on a Standard or Plus trial being available to the project owner's account (open question above).
 - **Evaluation service** runs in `us-central1` (not available in asia-south1); only synthetic data is sent.
 
 ### Cloud Run during judging (estimate from list prices, asia-south1 is Tier 1)
 
 - One warm instance (1 vCPU, 1 GiB, request-based billing) costs about USD 0.43 per idle day, about USD 6 (Rs 510) for 14 days, before the free tier. While a WebSocket is open the instance is billed as active (about USD 0.09 per hour).
-- Gemini Live per judge conversation: **to be measured** at M3 from usage metadata. Until then the Vertex spend cap (Rs 5,000) and the sessions-per-hour limit bound the worst case.
+- Gemini Live per judge conversation: measured at about Rs 1.84 for one action with read-back and confirm (README); a long open session costs more. The deployed demo allows 6 new voice sessions an hour of at most 10 minutes each, so the worst case is bounded, and the Vertex spend cap (Rs 5,000) stops everything beyond it.
 - Recommendation: min instances 1 only from submission to the end of judging; 0 otherwise.
 
 ## Echo defence (5 Dec 2026, after the phone test)

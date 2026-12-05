@@ -23,7 +23,7 @@ The 60-second path, signed in as Shashikant Dev (maintenance manager, one of two
 | Rubric area | What we built | Evidence |
 |---|---|---|
 | Use case and business case | Spoken policy answers with the clause, a question for the missing fact, three real actions, high-risk cases to a named person | [docs/business-case.md](docs/business-case.md) (measured cost, sourced risk figures, pilot KPIs) |
-| Gemini Enterprise and Google AI | Gemini Live (`gemini-3.8-live`) through Google ADK on Vertex AI; an ADK text agent with a case-summariser sub-agent, deployed on Agent Engine (Agent Runtime) with managed sessions; Google's Gen AI evaluation service; Cloud Run, Firestore, BigQuery | [Architecture](#architecture-and-agents), [agentic design](#agentic-design-what-the-model-decides-and-what-it-cannot), [`agent_engine/askfirst`](agent_engine/askfirst), [Agent Engine query](eval/results/agent-engine-query-20261206.md), [Gen AI evaluation](#text-agent-scored-by-googles-gen-ai-evaluation-service-real-run-5-dec-2026), [docs/gemini-enterprise.md](docs/gemini-enterprise.md) |
+| Gemini Enterprise and Google AI | Gemini Live (`gemini-3.8-live`) through Google ADK on Vertex AI; an ADK text agent with a case-summariser sub-agent, deployed on Agent Engine (Agent Runtime) with managed sessions, grounded with an Agent Search data store; Google's Gen AI evaluation service; Cloud Run, Firestore, BigQuery | [Architecture](#architecture-and-agents), [agentic design](#agentic-design-what-the-model-decides-and-what-it-cannot), [`agent_engine/askfirst`](agent_engine/askfirst), [Agent Engine query](eval/results/agent-engine-query-20261206.md), [retrieval results](#retrieval-agent-search-against-bm25-real-run-6-dec-2026), [Gen AI evaluation](#text-agent-scored-by-googles-gen-ai-evaluation-service-real-run-5-dec-2026), [docs/gemini-enterprise.md](docs/gemini-enterprise.md) |
 | Product quality and safety | A confirmation gate the model cannot reach: only the user's own speech or click commits; echoes of the agent's voice are dropped; risk tier and approver set by policy code | [Rules the gate enforces](#how-an-action-works), `tests/` (CI on every push), [noise and echo results](#results-real-run-5-dec-2026) |
 | Innovation | Read-back before any action, spoken confirmation checked server-side, tested in café, factory and car noise and against its own echo | [Noise evaluation](#noise-evaluation) |
 
@@ -37,7 +37,8 @@ The 60-second path, signed in as Shashikant Dev (maintenance manager, one of two
 | A bystander's "confirm" while a read-back waits (known limit) | 2 commits in 9; the gate does not verify the speaker |
 | 30 golden policy questions, by voice | Right clause cited in 29; missing fact asked first in 10 of 10 |
 | 40 golden cases, text agent, Google's Gen AI evaluation service | Judged policy-correct in 35 of 40; grounded in 37 of 40 |
-| The same agent deployed on Agent Engine, 13 cases, judged by a different model | Policy-correct in 9 of 13; grounded in 9 of 13 |
+| Retrieval: right clause in the top 3, 40 golden queries | Agent Search + BM25: 37/40; BM25 alone: 32/40 |
+| The same agent deployed on Agent Engine, 40 cases, judged by a different model | Policy-correct in 33 of 39 scored; grounded in 32 of 40 |
 | Cost per voice conversation, from token counts | About Rs 1.84 |
 
 <p>
@@ -94,13 +95,13 @@ Priorities: P0 must ship; P1 if P0 is done; P2 only with spare time.
 | M5 | P0 | Cloud Run with demo guards | Public link with access code, limits, seeded reset | Deployed in asia-south1; a spoken action committed over the public link (5 Dec) |
 | M6 | P0 | Noise evaluation | Audio set built and run; results table below filled from a real run | Done: 72 spoken runs in café, factory and car noise, 0 wrong actions; echo test 17 echoes, 0 commits |
 | M7 | P0 | Runbook and video | `docs/demo-runbook.md` rehearsed twice; 90 to 120 s video | Runbook and script written; video not recorded yet |
+| M8 | P1 | Agent Search grounding | One document per clause in an Agent Search data store; measured against BM25 | Data store `askfirst-policy-clauses` live in `global` (51 clauses); hybrid retrieval (Agent Search fused with BM25) configured for the text agent on Agent Engine; voice keeps BM25 for latency. Results below |
 | M9 | P1 | Gemini Enterprise channel | Text agent on Agent Engine, registered in a Gemini Enterprise app | **Deployed on Agent Engine** (6 Dec): `projects/241155576748/locations/asia-south1/reasoningEngines/8302359524778442752` ([query transcript](eval/results/agent-engine-query-20261206.md)); scored on Agent Engine by Google's Gen AI evaluation service (below). Gemini Enterprise registration pending ([docs/gemini-enterprise.md](docs/gemini-enterprise.md)) |
 
 Submission deadline: 6 Dec 2026, 11:59 PM IST.
 
 ### Roadmap (not built yet)
 
-- Agent Search grounding with one chunk per clause (today: an in-process BM25 index).
 - Registering the deployed agent in a Gemini Enterprise app (steps in [docs/gemini-enterprise.md](docs/gemini-enterprise.md)).
 - Real recorded noise and phone recordings in the noise set, more voices, Hinglish action cases by voice.
 - Speaker verification for the voice confirm (today a bystander's "confirm" can commit; see the false-accept test).
@@ -167,6 +168,7 @@ flowchart LR
   subgraph AP["Vertex AI (Gemini Enterprise Agent Platform)"]
     LIVE["Root agent, voice<br/>ADK + Gemini Live (gemini-3.8-live)"]
     AE["Root agent, text (gemini-3.5-flash)<br/>ADK on Agent Engine, asia-south1<br/>reasoningEngines/8302359524778442752"]
+    AS[("Agent Search data store, global<br/>askfirst-policy-clauses, one doc per clause")]
     SUM["Case-summariser agent<br/>(gemini-3.5-flash)"]
   end
   FS[("Firestore (default), asia-south1<br/>askfirst_pending, askfirst_records")]
@@ -179,6 +181,7 @@ flowchart LR
   LIVE -.-> SEARCH
   AE -.-> SEARCH
   AE -- "case_summariser tool" --> SUM
+  AE -- "search_policy (hybrid)" --> AS
   G -- "after an approval request" --> SUM
   WS -- "user's own speech (input transcription)" --> G
   CP -- "user's own click" --> G
@@ -190,7 +193,7 @@ flowchart LR
 - **Case-summariser agent**: writes the neutral summary the approver reads. It runs after submission, off the voice path, so it adds no latency.
 - **Confirmation gate** (`app/gate/`): the only code that can commit. It is not an agent and has no model in it.
 - **In the text channel, typed text never commits.** The agent prepares the action and gives a confirm link; the user presses Confirm on the AskFirst page, through the same gate. Approval requests go to the approver page.
-- **Grounding**: a BM25 index over the policy clauses, in process (`app/policy/search.py`), one entry per clause, so every citation is a clause id; the prompt also carries the full clause list. A hybrid index (BM25 plus embeddings) is in the code but not switched on; Agent Search is on the roadmap.
+- **Grounding**: every search returns whole clauses, so every citation is a clause id. Two indexes: an in-process BM25 index (`app/policy/search.py`) and an **Agent Search** data store in `global` with one document per clause (`app/policy/agent_search.py`, created by `infra/setup_agent_search.py`). The text agent on Agent Engine uses both, fused by reciprocal rank (`ASKFIRST_RETRIEVAL=hybrid`), with BM25 as the fallback if Agent Search fails. The voice agent keeps BM25 alone: an Agent Search query took about 0.9 s from Pune, and a spoken turn can search two or three times. The voice prompt also carries the full clause list.
 - **Model access**: Vertex AI (Agent Platform) with Application Default Credentials. No API keys anywhere.
 - **Demo access**: a "sign in as" picker of the demo employees behind a demo access code, a per-session time limit and a sessions-per-hour limit, so a public link cannot burn the cloud credit.
 - **Who is who (demo auth)**: in the Gemini Enterprise channel the agent maps the signed-in user Gemini Enterprise passes (an email) to an employee id with a small table (`data/ge_users.json`, fictional addresses; real accounts are added at deploy time with `ASKFIRST_GE_USERS`, never committed); unknown users act as the demo default. The approver page signs in with the demo code and receives a token bound to one approver (an HMAC of the approver id); listing and deciding need that token, not an id typed into the URL. In a real deployment both come from the company's identity provider.
@@ -376,16 +379,38 @@ What failed, from the judge's explanations:
 
 ### The same evaluation against the agent deployed on Agent Engine (real run, 6 Dec 2026)
 
-The deployed agent (`reasoningEngines/8302359524778442752`, asia-south1), queried through the Agent Engine API in **managed sessions** (one session per conversation, `create_session` then `stream_query`), with the same cases, rules and metrics. Two judges score the same conversations, because a model grading its own answers may be generous: `gemini-3.1-flash-lite` (different from the agent's `gemini-3.5-flash`) and, for comparison, `gemini-3.5-flash` itself. Results: [`eval/results/genai-eval-agent-engine-20261206-002009.md`](eval/results/genai-eval-agent-engine-20261206-002009.md) (and the `.jsonl` with every explanation).
+All 40 golden cases against the deployed agent (`reasoningEngines/8302359524778442752`, asia-south1), through the Agent Engine API in **managed sessions** (one session per conversation: `create_session`, then `stream_query`). Each case is signed in as its own employee's address from the demo user map, as Gemini Enterprise would pass the signed-in user. Same rules and metrics as above; conversations were run one at a time because of Agent Engine's per-minute query quota. Two judges score the same conversations, because a model grading its own answers may be generous: `gemini-3.1-flash-lite` (a different model from the agent's `gemini-3.5-flash`) and, for comparison, `gemini-3.5-flash` itself. Results: [`eval/results/genai-eval-agent-engine-20261206-005701.md`](eval/results/genai-eval-agent-engine-20261206-005701.md) (the `.jsonl` has every explanation).
 
-| Judge | Cases | policy_correct | grounded | GENERAL_QUALITY |
-|---|---|---|---|---|
-| `gemini-3.1-flash-lite` (different model) | 13 | 9/13 (0.69) | 9/13 (0.69) | 0.61 |
-| `gemini-3.5-flash` (the agent's own model) | 13 | 10/13 (0.77) | 13/13 (1.00) | 0.55 |
+| | Cases | Clause cited (rule) | Action or routing right (rule) | policy_correct | grounded | GENERAL_QUALITY |
+|---|---|---|---|---|---|---|
+| Judge `gemini-3.1-flash-lite` (different model) | 40 | 36/40 | 13/15 | 33/39 | 32/40 | 0.70 |
+| Judge `gemini-3.5-flash` (the agent's own model) | 40 | 36/40 | 13/15 | 32/40 | 38/40 | 0.57 |
 
-- Scope: the 13 golden cases spoken by Shashikant Dev (E101). The deployed version predates the per-user mapping, so it acts as E101 for everyone; the other 27 cases run after the next deploy.
-- The two judges disagree most on grounding: the different-model judge marked 4 conversations as containing an unsupported claim where the agent's own model found none. We report both and treat the lower numbers as the honest ones.
-- Rule checks on the same conversations: clause cited in 10 of 13 (misses: G13, G25, and G39, which ended with tool calls and no reply text, scored as "no reply").
+- The judges disagree most on grounding (32 against 38): the different-model judge is stricter. We report both and treat the lower numbers as the honest ones. One case got no policy_correct score from the first judge.
+- Rule misses: G30 (Hinglish, the amount understood as 2.2 lakh instead of 2.1; the read-back would show it before any confirm) and G31 (asked for the data class instead of filing the ticket).
+- This deployed version retrieves with BM25; the Agent Search hybrid below is configured for the next deploy.
+- An earlier partial run (13 cases, before the per-user mapping was deployed): [`genai-eval-agent-engine-20261206-002009.md`](eval/results/genai-eval-agent-engine-20261206-002009.md).
+
+### Retrieval: Agent Search against BM25 (real run, 6 Dec 2026)
+
+Retrieval only, no model ([`eval/run_retrieval_eval.py`](eval/run_retrieval_eval.py)): for each of the 40 golden cases, the query the agent would search with (the question, plus the follow-up answer or reason if the case has one), and whether one of the expected clauses comes back first or in the top 3. Agent Search runs without its fallback. Results: [`eval/results/retrieval-20261206-004110.md`](eval/results/retrieval-20261206-004110.md).
+
+| Index | Expected clause first | In the top 3 | MRR (top 5) |
+|---|---|---|---|
+| BM25, in process | 26/40 | 32/40 | 0.74 |
+| Agent Search (one document per clause) | 28/40 | 34/40 | 0.77 |
+| Hybrid (reciprocal-rank fusion of both) | **29/40** | **37/40** | **0.82** |
+
+End to end, the same local text agent and prompt with each retrieval, judged by the Gen AI evaluation service (one run each, so differences of two or three cases are within the variation between runs): [`hybrid`](eval/results/genai-eval-hybrid-20261206-005004.md), [`bm25`](eval/results/genai-eval-bm25-20261206-005435.md).
+
+| Retrieval | Clause cited (rule) | policy_correct (judge) | grounded (judge) |
+|---|---|---|---|
+| BM25 | 32/40 | 31/40 | 35/40 |
+| Hybrid | 34/40 | 29/40 | 38/40 |
+
+- **What this shows:** Agent Search with BM25 finds the right clause more often (37 against 32 of 40 in the top 3), and the agent cites and grounds slightly better with it; whether the final answer is judged right is about the same. We switched the text agent to hybrid for the better retrieval, and we do not claim a higher answer accuracy from it.
+- These two runs use the current text prompt (answer first, offer an action, propose only on a yes). The earlier 40-case run above (35 of 40 policy-correct) used the earlier prompt, which proposed actions straight away.
+- Cost: Agent Search stays in its free tier (10,000 queries a month); the two end-to-end runs cost under USD 2 together.
 
 ## Cost guardrails
 

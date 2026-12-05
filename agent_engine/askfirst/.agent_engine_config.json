@@ -9,6 +9,7 @@
     "ASKFIRST_AUDIT": "bigquery",
     "ASKFIRST_TEXT_LOCATION": "global",
     "ASKFIRST_APP_URL": "https://askfirst-241155576748.asia-south1.run.app",
-    "ASKFIRST_GE_EMPLOYEE": "E101"
+    "ASKFIRST_GE_EMPLOYEE": "E101",
+    "ASKFIRST_RETRIEVAL": "hybrid"
   }
 }

@@ -24,9 +24,9 @@ from app.agents.summariser import vertex_kwargs
 from app.config import load_settings
 from app.gate.gate import ConfirmationGate
 from app.gate.store import MemoryAudit
+from app.policy.agent_search import make_index
 from app.policy.directory import load_directory
 from app.policy.facts import facts_for
-from app.policy.search import LexicalIndex
 
 TEXT_INSTRUCTION = """\
 You are AskFirst, the policy assistant of Larkspur Components (a fictional company), inside
@@ -118,7 +118,7 @@ class EnterpriseTools:
             escalation_note=self.directory.escalation_note,
             ttl_seconds=float(os.environ.get("ASKFIRST_TEXT_PENDING_TTL", "600")),
         )
-        self.index = index or LexicalIndex()
+        self.index = index or make_index(settings)
         self.app_url = (app_url or os.environ.get("ASKFIRST_APP_URL", "")).rstrip("/")
         self.employee_id = employee_id or os.environ.get("ASKFIRST_GE_EMPLOYEE", "E101")
         self.users = load_user_map()

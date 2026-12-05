@@ -123,6 +123,7 @@ agent = [
 cloud = [
     { name = "google-adk" },
     { name = "google-cloud-bigquery" },
+    { name = "google-cloud-discoveryengine" },
     { name = "google-cloud-firestore" },
     { name = "google-genai" },
 ]
@@ -147,6 +148,7 @@ requires-dist = [
     { name = "google-adk", marker = "extra == 'cloud'", specifier = ">=2.16" },
     { name = "google-cloud-agentplatform", extras = ["adk", "agent-engines", "evaluation"], marker = "extra == 'agent'", specifier = ">=2.2" },
     { name = "google-cloud-bigquery", marker = "extra == 'cloud'", specifier = ">=3.25" },
+    { name = "google-cloud-discoveryengine", marker = "extra == 'cloud'", specifier = ">=0.13" },
     { name = "google-cloud-firestore", marker = "extra == 'cloud'", specifier = ">=2.16" },
     { name = "google-cloud-texttospeech", marker = "extra == 'eval'", specifier = ">=2.16" },
     { name = "google-genai", marker = "extra == 'cloud'", specifier = ">=3.7" },
@@ -675,6 +677,23 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/55/71/d6081acadf55d4233271c39860f0d140ef61fbdb4bceb2075e9c2905d947/google_cloud_core-2.8.0.tar.gz", hash = "sha256:365f8e4518ae81c8101b8dea5fc1c32a960badedb8b511f19db2843cbbd285d2", size = 36605, upload-time = "2026-09-29T19:25:59.275Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/12/ed/1b09640a565e5d34d4e517463f65a67a11f9dcdeb6b6e8220f2d06aaf489/google_cloud_core-2.8.0-py3-none-any.whl", hash = "sha256:e235b0952f7ffe7b9c71a4cf96b506d9cfb557e22557c412f0df9b7068b5d007", size = 31048, upload-time = "2026-09-29T19:25:35.361Z" },
+]
+
+[[package]]
+name = "google-cloud-discoveryengine"
+version = "0.20.8"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "google-api-core", extra = ["grpc"] },
+    { name = "google-auth" },
+    { name = "grpc-google-iam-v1" },
+    { name = "grpcio" },
+    { name = "proto-plus" },
+    { name = "protobuf" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0c/94/70a44bf512b3813ff8924f3c4ef6f9996a1096d304dd204f88be3f95dbbf/google_cloud_discoveryengine-0.20.8.tar.gz", hash = "sha256:77cd0dccdd0b23b9a51d438e8ebca0eb0432a058e79d65eb93ce55f55c34d073", size = 4388878, upload-time = "2026-12-03T19:48:58.961Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/83/23/65986c699d816c3d6cd24ba08db646b66626fa2cdf37c07ac2d4a21b98c9/google_cloud_discoveryengine-0.20.8-py3-none-any.whl", hash = "sha256:4279d914b01aafe21f64de38dcf956acd379fe08c2366c05d5f6f69acd105cce", size = 4064620, upload-time = "2026-12-03T19:48:29.455Z" },
 ]
 
 [[package]]

@@ -161,14 +161,32 @@ def converse_remote(case: dict, agent) -> dict:
     from app.agents.enterprise import load_user_map
 
     email = next(e for e, emp in load_user_map().items() if emp == case["employee_id"])
-    session = agent.create_session(user_id=email)
+    for attempt in range(6):
+        try:
+            session = agent.create_session(user_id=email)
+            break
+        except Exception as exc:
+            if "429" not in str(exc) or attempt == 5:
+                raise
+            time.sleep(20 * (attempt + 1))
     sid = session["id"] if isinstance(session, dict) else session.id
     said, replies, calls, usage = [], [], [], []
+
+    def events(text: str) -> list[dict]:
+        # Agent Engine has a per-minute query quota per region: wait and retry on 429.
+        for attempt in range(6):
+            try:
+                return list(agent.stream_query(message=text, user_id=email, session_id=sid))
+            except Exception as exc:
+                if "429" not in str(exc) or attempt == 5:
+                    raise
+                time.sleep(20 * (attempt + 1))
+        return []
 
     def say(text: str) -> None:
         said.append(text)
         parts = []
-        for ev in agent.stream_query(message=text, user_id=email, session_id=sid):
+        for ev in events(text):
             if ev.get("usage_metadata"):
                 usage.append(ev["usage_metadata"])
             for part in (ev.get("content") or {}).get("parts") or []:
@@ -203,10 +221,17 @@ def converse_remote(case: dict, agent) -> dict:
         say(case["answer_if_asked"])
     if case["type"] == "escalation" and not proposed("request_approval"):
         say(AGREE)
+    from app.policy.directory import load_directory
+
+    def completed(args: dict) -> dict:
+        # The server fills category, severity, approver and clause from policy; score those.
+        given = {k: v for k, v in args.items() if k != "action" and v not in ("", 0, None)}
+        return load_directory().complete_fields(args.get("action", ""), given, case["employee_id"])
+
     pending = [
         {
             "kind": x["args"].get("action"),
-            "fields": x["args"],
+            "fields": completed(x["args"]),
             "read_back": (x["response"] or {}).get("read_back") or "",
         }
         for x in proposed()
@@ -280,9 +305,16 @@ def evaluate(rows: list[dict], settings, judge_model: str = JUDGE) -> dict:
         types.RubricMetric.GENERAL_QUALITY(judge_model=judge),
         types.LLMMetric(name="policy_correct", prompt_template=POLICY_CORRECT, judge_model=judge),
     ]
-    result = client.evals.evaluate(
-        dataset=df, metrics=metrics, config={"allow_cross_region_model": True}
-    )
+    # Gentle on the judge's quota, and retried if it still says "resource exhausted".
+    config = {"allow_cross_region_model": True, "evaluation_service_qps": 2}
+    for attempt in range(4):
+        try:
+            result = client.evals.evaluate(dataset=df, metrics=metrics, config=config)
+            break
+        except Exception as exc:
+            if "429" not in str(exc) or attempt == 3:
+                raise
+            time.sleep(60 * (attempt + 1))
     per_case: list[dict] = [{} for _ in rows]
     for i, case_result in enumerate(result.eval_case_results or []):
         for cand in case_result.response_candidate_results or []:
@@ -325,8 +357,36 @@ def table(rows: list[dict], summary: dict) -> str:
     return "\n".join(lines)
 
 
+def judge_saved(path: Path, settings) -> int:
+    """Score conversations saved by an earlier run (no agent calls)."""
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+    remote = "agent-engine" in path.name
+    judged = evaluate(rows, settings, REMOTE_JUDGE if remote else JUDGE)
+    for r, g in zip(rows, judged["per_case"], strict=False):
+        r["genai"] = g
+    second = evaluate(rows, settings, JUDGE) if remote else None
+    if second:
+        for r, g in zip(rows, second["per_case"], strict=False):
+            r["genai_same_model_judge"] = g
+    name = path.name.replace("genai-conversations-", "genai-eval-").replace(".jsonl", "")
+    (RESULTS / f"{name}.jsonl").write_text(
+        "".join(json.dumps(r, ensure_ascii=False, default=str) + "\n" for r in rows),
+        encoding="utf-8",
+    )
+    md = table(rows, judged["summary"])
+    md += f"\n\nJudge: {REMOTE_JUDGE if remote else JUDGE}; conversations: {path.name}.\n"
+    if second:
+        md += f"\nSame conversations scored by {JUDGE} (the agent's own model): "
+        md += json.dumps(second["summary"]) + "\n"
+    (RESULTS / f"{name}.md").write_text(md + "\n", encoding="utf-8")
+    print(md)
+    return 0
+
+
 async def main_async(args) -> int:
     settings = load_settings()
+    if args.judge_only:
+        return judge_saved(Path(args.judge_only), settings)
     selected = [
         c
         for c in cases(ALL_TYPES, langs=("en", "hinglish"))
@@ -367,6 +427,15 @@ async def main_async(args) -> int:
 
     await asyncio.gather(*(one(c) for c in selected))
     rows.sort(key=lambda r: r["case"])
+    # Save the conversations before judging, so a judge failure never loses them.
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    convo = RESULTS / f"genai-conversations-{'agent-engine-' if remote else ''}{stamp}.jsonl"
+    convo.write_text(
+        "".join(json.dumps(r, ensure_ascii=False, default=str) + "\n" for r in rows),
+        encoding="utf-8",
+    )
+    print("conversations saved:", convo)
     judged = evaluate(rows, settings, REMOTE_JUDGE if remote else JUDGE)
     for r, g in zip(rows, judged["per_case"], strict=False):
         r["genai"] = g
@@ -399,6 +468,7 @@ def main() -> int:
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--estimate", action="store_true")
     ap.add_argument("--agent-engine", help="reasoningEngines resource name: run against it")
+    ap.add_argument("--judge-only", help="score a saved genai-conversations-*.jsonl again")
     return asyncio.run(main_async(ap.parse_args()))
 
 

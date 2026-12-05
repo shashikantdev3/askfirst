@@ -32,13 +32,18 @@ from app.gate import ConfirmationGate, MemoryAudit, MemoryStore
 from app.gate.actions import ActionKind
 from app.live.link import LinkFactory
 from app.live.session import LiveSession
+from app.policy.agent_search import make_index
 from app.policy.corpus import clause_by_id
 from app.policy.directory import Directory, load_directory
-from app.policy.search import ClauseIndex, LexicalIndex
+from app.policy.search import ClauseIndex
 from app.store.seed import reset_and_seed
 
 log = logging.getLogger("askfirst")
 WEB = ROOT / "web"
+BUSY_MESSAGE = (
+    "The live demo is limited to keep costs low. Please try again in a few minutes, "
+    "or watch the video."
+)
 SESSION_GRACE_SECONDS = 90  # at most this long past the limit, to finish a turn
 
 
@@ -161,7 +166,15 @@ def build_runtime(
     if seed:
         reset_and_seed(store)
     return Runtime(
-        settings, directory, store, audit, gate, LexicalIndex(), link_factory, mode, summariser
+        settings,
+        directory,
+        store,
+        audit,
+        gate,
+        make_index(settings),
+        link_factory,
+        mode,
+        summariser,
     )
 
 
@@ -383,7 +396,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             await socket.close(code=1008)
             return
         if not rt.allow_new_session(time.time()):
-            await emit({"type": "error", "message": "demo is busy, try later", "fatal": True})
+            await emit({"type": "error", "message": BUSY_MESSAGE, "fatal": True})
             await socket.close(code=1013)
             return
 
