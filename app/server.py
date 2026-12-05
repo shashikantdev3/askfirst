@@ -134,7 +134,7 @@ def build_runtime(
     if mode == "live" and settings.text_model:
         from app.agents.summariser import GeminiSummariser
 
-        summariser = GeminiSummariser(settings.text_model)
+        summariser = GeminiSummariser(settings.text_model, settings.text_location)
     if seed:
         reset_and_seed(store)
     return Runtime(

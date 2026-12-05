@@ -48,7 +48,7 @@ Priorities: P0 must ship; P1 if P0 is done; P2 only with spare time.
 | M2 | P0 | Policies and golden set | 3 policies, employees, vendors, 40 golden cases | Done |
 | M3 | P0 | Live voice loop | Gemini Live answers with clause ids and asks for missing facts; golden cases by voice | Done: 9 action cases by voice, all correct when clean |
 | M4 | P0 | Actions on Firestore and BigQuery | Propose, read back, confirm, commit, audit, approver page with summaries | Done: gate commit on Firestore and audit to BigQuery verified on the cloud project |
-| M5 | P0 | Cloud Run with demo guards | Public link with access code, limits, seeded reset | Dockerfile, deploy script and reset done; first deploy pending |
+| M5 | P0 | Cloud Run with demo guards | Public link with access code, limits, seeded reset | Deployed in asia-south1; a spoken action committed over the public link (5 Dec) |
 | M6 | P0 | Noise evaluation | Audio set built and run; results table below filled from a real run | Done for the cafe subset (36 runs, 0 wrong actions) |
 | M7 | P0 | Runbook and video | `docs/demo-runbook.md` rehearsed twice; 90 to 120 s video | Drafts written |
 | M8 | P1 | Agent Search grounding | Data store with one chunk per clause; citations unchanged | Not started |

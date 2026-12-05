@@ -101,7 +101,8 @@ class Directory:
         Spend category comes from the vendor master; a ticket's category comes from the policy
         of the clause it cites (DSH: data sharing, PRC: procurement, TRV: travel). Severity
         defaults to medium unless the model set it; it is read back, so the user can change it.
-        Nothing here touches amounts, vendors or approvers.
+        An approval request without a summary reuses its subject. Nothing here touches amounts,
+        vendors or approvers.
         """
         out = dict(fields)
         if action == "log_spend_exception" and not out.get("category"):
@@ -116,6 +117,8 @@ class Directory:
                     "TRV": "travel",
                 }.get(prefix, "other")
             out.setdefault("severity", "medium")
+        if action == "request_approval" and out.get("subject") and not out.get("summary"):
+            out["summary"] = out["subject"]  # the model's own words; the summariser adds detail
         return out
 
     # ------------------------------------------------------------ server-side tier rule

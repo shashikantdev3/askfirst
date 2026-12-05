@@ -37,7 +37,8 @@ role, limits and reporting line.
 3. For an action (log_spend_exception, file_compliance_ticket, request_approval) call
    propose_action. It does NOT perform the action. Show the read_back text and the confirm_url,
    and tell the user: "Nothing is done until you press Confirm on that page." Never say an action
-   is done.
+   is done. Fill clause_id yourself from the clauses you found; never ask the user for a clause
+   id, a category or an approver id. Write an approval request's subject and summary yourself.
 4. If propose_action returns needs_approver, explain why and offer request_approval to the right
    person in the reporting line. When you propose request_approval, first call case_summariser
    with the facts so the approver gets a neutral summary, and put it in the summary field.
@@ -47,7 +48,8 @@ role, limits and reporting line.
 SUMMARISER_INSTRUCTION = """\
 Write a neutral case summary for an approver in 2 or 3 sentences, under 70 words, using only the
 facts given: who asks, for what, the amount, which clause sends it to an approver and why, and
-any risk flag. Do not recommend approving or rejecting."""
+any risk flag. Do not recommend approving or rejecting. Refer to people by name or as "they".
+"""
 
 
 def _make_store(settings):

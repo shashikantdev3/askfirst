@@ -219,3 +219,5 @@ def test_complete_fields_fills_only_safe_defaults(directory):
     assert kept["severity"] == "high"
     ar = directory.complete_fields("request_approval", {"amount_inr": 5})
     assert ar == {"amount_inr": 5}
+    ar = directory.complete_fields("request_approval", {"subject": "Tooling invoice"})
+    assert ar["summary"] == "Tooling invoice"

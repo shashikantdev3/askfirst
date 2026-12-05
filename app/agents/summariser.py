@@ -22,7 +22,8 @@ you are given: the request, the requester, the clauses. Write 2 or 3 plain sente
 words: who asks for what and why, the amount in lakh and digits, which clause sends it to this
 approver and why the requester cannot decide it alone, and any risk flag (high-risk vendor,
 unapproved vendor, exceptions already used, EU personal data). Do not recommend approving or
-rejecting. Do not invent facts. If a fact is missing, leave it out."""
+rejecting. Do not invent facts. If a fact is missing, leave it out. Refer to people by name
+or as "they", never "he" or "she"."""
 
 
 class Summariser(Protocol):
@@ -92,14 +93,17 @@ class GeminiSummariser:
 
     name = "case-summariser agent"
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, location: str | None = None) -> None:
         from google.adk.agents import LlmAgent
+        from google.adk.models import Gemini
         from google.adk.runners import Runner
         from google.adk.sessions import InMemorySessionService
 
+        # Its own region: the text models are not served in every region the Live model is.
+        llm = Gemini(model=model, client_kwargs={"location": location}) if location else model
         self.agent = LlmAgent(
             name="case_summariser",
-            model=model,
+            model=llm,
             instruction=INSTRUCTION,
             description="Writes neutral approval-case summaries.",
         )
