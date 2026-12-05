@@ -20,7 +20,7 @@ Billing > Budgets & alerts > Create budget. For each row below: scope this proje
 
 Together the caps are Rs 6,500, below the credit. If the cap screen also offers Cloud Text-to-Speech, add Rs 300 (our use should stay in the free tier).
 
-Firestore, BigQuery, Cloud Storage and Agent Search (Discovery Engine) cannot be capped; our use is tiny. Agent Search stays inside its free 10,000 queries a month.
+Firestore, BigQuery and Cloud Storage cannot be capped; our use is tiny.
 
 ## 3. Credit scope
 
@@ -28,7 +28,7 @@ Billing > Credits > expand the hackathon credit row. Send the list of services i
 
 ## 4. APIs to enable
 
-APIs & Services > Enable: Vertex AI API (`aiplatform.googleapis.com`), Discovery Engine API (Agent Search and Gemini Enterprise), Cloud Run Admin API, Cloud Build API, Artifact Registry API, Cloud Firestore API, BigQuery API, Cloud Text-to-Speech API.
+APIs & Services > Enable: Vertex AI API (`aiplatform.googleapis.com`), Discovery Engine API (Gemini Enterprise), Cloud Run Admin API, Cloud Build API, Artifact Registry API, Cloud Firestore API, BigQuery API, Cloud Text-to-Speech API.
 
 ## 5. Firestore
 

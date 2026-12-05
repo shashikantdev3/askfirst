@@ -41,4 +41,4 @@ Sign in as **Shashikant Dev (E101)**, a manager: limit 2,00,000, exception ceili
 
 - Set min instances back to 0: `gcloud run services update askfirst --region asia-south1 --min-instances 0`
 - Reset the data.
-- After judging: delete the Cloud Run service, the Agent Engine instance, the Agent Search data store, the Firestore data and the BigQuery dataset (see `docs/cloud-setup.md`).
+- After judging: delete the Cloud Run service, the Agent Engine instance, the Firestore data and the BigQuery dataset (see `docs/cloud-setup.md`).

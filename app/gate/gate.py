@@ -67,6 +67,7 @@ class Outcome(StrEnum):
     FORBIDDEN = "forbidden"
     ECHO = "echo"  # the "user" utterance is a copy of the agent's own speech: dropped silently
     SPOKE_OVER_AGENT = "spoke_over_agent"  # a confirm heard while the agent's audio was playing
+    NO_SPEECH = "no_speech"  # a confirm transcribed, but the microphone shows no speech for it
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,9 @@ def default_tier_rule(kind: ActionKind, fields: Any, employee: dict[str, Any] | 
         if not ceiling or f.amount_inr > int(ceiling):
             return Tier.HIGH
     return tier
+
+
+MIN_SPEECH_MARGIN_DB = 3.0  # a spoken confirm must rise this much above the background noise
 
 
 class ConfirmationGate:
@@ -337,6 +341,7 @@ class ConfirmationGate:
         *,
         agent_speech: str = "",
         during_agent_audio: bool = False,
+        speech_margin_db: float | None = None,
     ) -> GateResult:
         """A complete user utterance from the input transcription of the user's own audio.
 
@@ -347,6 +352,11 @@ class ConfirmationGate:
           just after. A confirm then is not accepted; the agent asks for it again.
         - and a confirm must be a short standalone reply (see utterance.classify), so a phrase
           such as "say confirm to go ahead" can never commit.
+
+        Speech evidence: speech_margin_db is how far the microphone level while the confirm was
+        said rose above the background just before it (None when there is no audio to measure).
+        Transcription can produce "confirm" from steady noise alone; a confirm with no rise in
+        level is not accepted, and the agent asks again.
         """
         pending = self._current(session_id)
         reference = " ".join([agent_speech or "", pending.read_back if pending else ""])
@@ -363,6 +373,28 @@ class ConfirmationGate:
             )
             return GateResult(Outcome.ECHO, "")
         reply = classify(text)
+        if (
+            reply is Reply.CONFIRM
+            and pending
+            and speech_margin_db is not None
+            and speech_margin_db < MIN_SPEECH_MARGIN_DB
+        ):
+            self._log(
+                "no_speech",
+                Outcome.IGNORED,
+                session_id=session_id,
+                source=Source.USER_AUDIO,
+                action_id=pending.action_id,
+                reason="no speech above the background noise",
+                margin_db=round(speech_margin_db, 1),
+                text=text[:200],
+            )
+            return self._result(
+                Outcome.NO_SPEECH,
+                "Not committed: I could not hear a clear confirm over the background noise. Ask "
+                "the user to say confirm again, closer to the phone, or to press Confirm.",
+                pending,
+            )
         if reply is Reply.CONFIRM and pending and during_agent_audio:
             self._log(
                 "echo",

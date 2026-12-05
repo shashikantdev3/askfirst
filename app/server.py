@@ -88,6 +88,27 @@ class Runtime:
         self.background.add(task)
         task.add_done_callback(self.background.discard)
 
+    # ------------------------------------------------------------ demo approver auth
+    # The approver page signs in with the demo code and gets a token bound to one approver id;
+    # listing and deciding need that token, not an id typed into the URL. Demo auth only: in a
+    # real deployment the approver is the person signed in with the company's identity provider.
+
+    def _approver_key(self) -> bytes:
+        secret = os.environ.get("ASKFIRST_APPROVER_SECRET") or (
+            f"{self.settings.demo_access_code}:{self.settings.project}:askfirst-approver"
+        )
+        return secret.encode()
+
+    def approver_token(self, approver_id: str) -> str:
+        sig = hmac.new(self._approver_key(), approver_id.encode(), "sha256").hexdigest()[:32]
+        return f"{approver_id}.{sig}"
+
+    def approver_from_token(self, token: str | None) -> str | None:
+        approver_id, _, _sig = (token or "").partition(".")
+        if approver_id and hmac.compare_digest(self.approver_token(approver_id), token or ""):
+            return approver_id
+        return None
+
     def check_code(self, code: str | None) -> bool:
         expected = self.settings.demo_access_code
         return not expected or hmac.compare_digest((code or "").encode(), expected.encode())
@@ -166,8 +187,12 @@ def make_audit(settings: Settings):
 
 
 class Decision(BaseModel):
-    approver_id: str
+    token: str
     approve: bool
+
+
+class ApproverSignIn(BaseModel):
+    approver_id: str
     code: str = ""
 
 
@@ -281,10 +306,20 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         rows = sorted(rt.store.records(k), key=lambda r: r["committed_at"], reverse=True)
         return {"records": rows}
 
-    @app.get("/api/approvals")
-    async def approvals(approver_id: str = Query(...), code: str = ""):
-        if not rt.check_code(code):
+    @app.post("/api/approver/token")
+    async def approver_token(body: ApproverSignIn):
+        if not rt.check_code(body.code):
             raise HTTPException(403, "access code required")
+        emp = rt.directory.employee(body.approver_id)
+        if not emp or emp["role"] == "team_lead":
+            raise HTTPException(404, "not an approver")
+        return {"token": rt.approver_token(emp["id"]), "approver_id": emp["id"]}
+
+    @app.get("/api/approvals")
+    async def approvals(token: str = Query(...)):
+        approver_id = rt.approver_from_token(token)
+        if not approver_id:
+            raise HTTPException(403, "approver sign-in required")
         rows = [
             r
             for r in rt.store.records(ActionKind.REQUEST_APPROVAL)
@@ -298,9 +333,10 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     @app.post("/api/approvals/{reference}/decide")
     async def decide(reference: str, body: Decision):
-        if not rt.check_code(body.code):
-            raise HTTPException(403, "access code required")
-        result = rt.gate.approver_decide(reference, body.approver_id, body.approve)
+        approver_id = rt.approver_from_token(body.token)
+        if not approver_id:
+            raise HTTPException(403, "approver sign-in required")
+        result = rt.gate.approver_decide(reference, approver_id, body.approve)
         status = 200 if result.outcome.value in ("approved", "rejected") else 409
         return JSONResponse({"outcome": str(result.outcome), "message": result.message}, status)
 

@@ -22,7 +22,7 @@ Mid-size manufacturers run on approval limits, vendor rules, data-sharing rules 
 
 ## Why it would be adopted
 
-- **It is where people already are.** A phone link for voice, with no new app to install. A text channel for the Gemini Enterprise app, for people at a desk, is built and tested offline but not yet deployed.
+- **It is where people already are.** A phone link for voice, with no new app to install. A text channel for the Gemini Enterprise app, for people at a desk, is built and scored with Google's Gen AI evaluation service; its deployment status is in the README plan table.
 - **Policy owners keep control.** Policies are Markdown files with clause ids, owned by Finance, the DPO and HR. Changing a limit is a reviewed text change, not a prompt change.
 - **Risk stays with people.** The model never approves anything. Medium-risk actions need the user's own confirmation; high-risk ones go to a named approver.
 - **Auditable by default.** Every decision lands in BigQuery with the clause ids and the confirmation source (voice transcription or button).
@@ -81,6 +81,14 @@ An illustration, not a forecast. It sets what AskFirst costs to run (measured) a
 - Total, about Rs 1.5 lakh a year: **under 0.1% of one average Indian data breach** (Rs 25.5 crore), and a small fraction of the procurement leakage a 5% fraud estimate implies for any manufacturer with revenue in the hundreds of crores.
 
 The KPIs above are how a pilot would test whether the risk actually goes down; the cost side is already measured.
+
+## Pilot feedback (template, intentionally empty)
+
+Anonymous quotes from people who try the live link in their real work (managers, approvers, compliance staff). Each entry: role, company size and industry in broad terms, date, what they tried, the quote, and whether they would use it. Only real, consented quotes go here; none are invented and none have been collected yet.
+
+| Role | Company (broad) | Date | What they tried | Quote | Would use it? |
+|---|---|---|---|---|---|
+| | | | | | |
 
 ## What it is not
 

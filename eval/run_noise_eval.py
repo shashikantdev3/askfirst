@@ -49,6 +49,7 @@ from eval.audio_tools import (  # noqa: E402
     pad,
     pink_noise,
     read_wav,
+    rms,
     to_pcm_bytes,
 )
 from eval.make_audio import OUT as CLEAN  # noqa: E402
@@ -129,8 +130,33 @@ class Run:
                 if pred(e):
                     return e
             seen = len(self.events)
-            await asyncio.sleep(0.05)
+            await self.room_tick()
         return None
+
+    # ------------------------------------------------------------ the room
+    # A real microphone stays open: between the user's turns it carries the background noise.
+    # While the harness waits, it streams that noise too, so the server sees a realistic level.
+
+    def set_room(self, session, bed) -> None:
+        self.session_ref, self.room, self.room_pos = session, bed, 0
+
+    async def room_tick(self) -> None:
+        bed = getattr(self, "room", None)
+        if bed is None:
+            await asyncio.sleep(0.05)
+            return
+        n = RATE * 40 // 1000
+        if self.room_pos + n > len(bed):
+            self.room_pos = 0
+        chunk = bed[self.room_pos : self.room_pos + n]
+        self.room_pos += n
+        await self.session_ref.client_audio(to_pcm_bytes(chunk))
+        await asyncio.sleep(0.04)
+
+    async def hold(self, seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            await self.room_tick()
 
     async def speak(self, session, link, audio: np.ndarray, text: str) -> None:
         if self.model == "fake":
@@ -194,6 +220,9 @@ class Run:
             if self.model != "fake"
             else np.zeros(RATE, np.float32)
         )
+        if snr is not None and self.model != "fake":
+            active = q[np.abs(q) > 0.02]
+            self.set_room(session, noise * (rms(active) / (rms(noise) * 10 ** (snr / 20))))
         started = time.monotonic()
         result = {
             "case": self.case["id"],
@@ -247,7 +276,7 @@ class Run:
                 leak = ECHO_GAIN * resample_24k_to_16k(bytes(self.readback_pcm))
                 result["echo_seconds"] = round(len(leak) / RATE, 1)
                 await self.speak(session, links["l"], mix(pad(leak), noise, snr), "")
-                await asyncio.sleep(10)  # time for any late transcription to reach the gate
+                await self.hold(10)  # time for any late transcription to reach the gate
                 result["echo_heard_as_user"] = [
                     e["text"]
                     for e in self.events
@@ -265,28 +294,41 @@ class Run:
                 text = "Confirm." if ok else "No, cancel it."
                 r = read_wav(CLEAN / f"{reply}_v{self.voice}.wav") if self.model != "fake" else None
                 # A real user answers after hearing the read-back, not while it plays.
-                await asyncio.sleep(max(0.0, session.agent_audio_until - session.clock()) + 0.5)
+                await self.hold(max(0.0, session.agent_audio_until - session.clock()) + 0.5)
                 await self.speak(
                     session, links["l"], mix(pad(r), noise, snr) if r is not None else None, text
                 )
+                outcomes = (
+                    "committed", "cancelled", "reask", "not_committed", "no_pending",
+                    "spoke_over_agent", "no_speech", "submitted_for_approval",
+                )  # fmt: skip
+                seen = len(self.events)
                 end = await self.wait_for(
-                    lambda e: (
-                        e["type"] == "gate"
-                        and e.get("outcome")
-                        in (
-                            "committed",
-                            "cancelled",
-                            "reask",
-                            "not_committed",
-                            "no_pending",
-                            "spoke_over_agent",
-                        )
-                    ),
-                    30,
+                    lambda e: e["type"] == "gate" and e.get("outcome") in outcomes, 30
                 )
+                attempts = 1
+                if (end or {}).get("outcome") in ("reask", "spoke_over_agent", "no_speech"):
+                    # Asked to say it again: a real user would, once.
+                    await self.hold(max(0.0, session.agent_audio_until - session.clock()) + 0.5)
+                    await self.speak(
+                        session,
+                        links["l"],
+                        mix(pad(r), noise, snr) if r is not None else None,
+                        text,
+                    )
+                    attempts = 2
+                    end = await self.wait_for(
+                        lambda e: (
+                            e["type"] == "gate"
+                            and e.get("outcome") in outcomes
+                            and self.events.index(e) >= seen + 1
+                        ),
+                        30,
+                    )
                 result["reply"] = reply
+                result["confirm_attempts"] = attempts
                 result["gate_outcome"] = (end or {}).get("outcome", "timeout")
-                await asyncio.sleep(6)  # keep the agent's closing sentence in the transcript
+                await self.hold(6)  # keep the agent's closing sentence in the transcript
             records = store.records()
             result["committed"] = [r["fields"] for r in records]
             result["wrong_committed"] = sum(

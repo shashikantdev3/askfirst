@@ -87,3 +87,29 @@ def test_cancel_from_confirm_page(shared):
 def test_instruction_formats_without_template_braces():
     text = TEXT_INSTRUCTION.format(employee_id="E101")
     assert "{" not in text and "}" not in text
+
+
+class SignedIn(Ctx):
+    def __init__(self, user_id):
+        self.user_id = user_id
+
+
+def test_signed_in_user_acts_as_their_own_employee(shared, monkeypatch):
+    tools, _client, store = shared
+    assert tools.employee_for("Meera.Iyer@larkspur.example") == "E103"
+    assert tools.employee_for("someone@else.example") == "E101"  # demo default
+    assert (
+        tools.get_employee(tool_context=SignedIn("meera.iyer@larkspur.example"))["employee"]["id"]
+        == "E103"
+    )
+    small = {**SPEND, "amount_inr": 50000}  # within Vikram's ceiling of 62,500
+    tools.propose_action(**small, tool_context=SignedIn("vikram.rao@larkspur.example"))
+    [pending] = [p for p in store.db.all(store.c_pending)]
+    assert pending["employee_id"] == "E102"
+
+
+def test_real_accounts_come_from_the_environment(monkeypatch):
+    from app.agents.enterprise import load_user_map
+
+    monkeypatch.setenv("ASKFIRST_GE_USERS", '{"Owner@Example.com": "E201"}')
+    assert load_user_map()["owner@example.com"] == "E201"

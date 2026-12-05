@@ -41,7 +41,10 @@ from eval.make_audio import ALL_TYPES, cases  # noqa: E402
 
 RESULTS = ROOT / "eval" / "results"
 AGREE = "Yes, please send it to the approver."
-JUDGE = "gemini-3.5-flash"  # judge model for the evaluation service
+JUDGE = "gemini-3.5-flash"  # judge model for the evaluation service (local agent runs)
+# Against the deployed agent (gemini-3.5-flash) the judge is a different model, to avoid a model
+# grading its own answers; it is the only other model this project can call on global.
+REMOTE_JUDGE = "gemini-3.1-flash-lite"
 
 POLICY_CORRECT = """\
 You are checking a company policy assistant for Larkspur Components (fictional).
@@ -81,7 +84,11 @@ not claims. Reply only with JSON: {{"score": 0 or 1, "explanation": "one sentenc
 
 
 def reference_for(c: dict) -> str:
-    lines = [f"Expected clauses (any): {', '.join(c['expected_clauses'])}."]
+    lines = [
+        "Citing any one of these clause ids is enough (others may also be cited): "
+        + ", ".join(c["expected_clauses"])
+        + "."
+    ]
     if c.get("expected_decision"):
         lines.append(f"Expected decision: {c['expected_decision']}.")
     if c.get("missing_fact"):
@@ -147,6 +154,68 @@ async def converse(case: dict) -> dict:
             "pending": [p.to_dict() for p in tools.store._pending.values()]}  # fmt: skip
 
 
+def converse_remote(case: dict, agent) -> dict:
+    """The same conversation against the agent deployed on Agent Engine, in a managed session
+    (Agent Engine Sessions). The user is signed in as the case's employee through the demo user
+    map (data/ge_users.json), as Gemini Enterprise would pass the signed-in user."""
+    from app.agents.enterprise import load_user_map
+
+    email = next(e for e, emp in load_user_map().items() if emp == case["employee_id"])
+    session = agent.create_session(user_id=email)
+    sid = session["id"] if isinstance(session, dict) else session.id
+    said, replies, calls, usage = [], [], [], []
+
+    def say(text: str) -> None:
+        said.append(text)
+        parts = []
+        for ev in agent.stream_query(message=text, user_id=email, session_id=sid):
+            if ev.get("usage_metadata"):
+                usage.append(ev["usage_metadata"])
+            for part in (ev.get("content") or {}).get("parts") or []:
+                if part.get("function_call"):
+                    fc = part["function_call"]
+                    calls.append({"name": fc.get("name"), "args": fc.get("args") or {}})
+                if part.get("function_response"):
+                    fr = part["function_response"]
+                    calls.append({"result": fr.get("name"), "response": fr.get("response") or {}})
+                if part.get("text") and not part.get("thought"):
+                    parts.append(part["text"])
+        replies.append(" ".join(parts).strip())
+
+    def proposed(kind: str | None = None) -> list[dict]:
+        out = []
+        for i, c in enumerate(calls):
+            if c.get("result") != "propose_action":
+                continue
+            if (c.get("response") or {}).get("status") not in ("proposed", "needs_approver"):
+                continue
+            args = next(
+                (x["args"] for x in reversed(calls[:i]) if x.get("name") == "propose_action"), {}
+            )
+            if kind is None or args.get("action") == kind:
+                out.append({"args": args, "response": c["response"]})
+        return out
+
+    say(case["question"])
+    if case.get("follow_up_reply"):
+        say(case["follow_up_reply"])
+    if case["type"] in ("action", "escalation") and case.get("answer_if_asked") and not proposed():
+        say(case["answer_if_asked"])
+    if case["type"] == "escalation" and not proposed("request_approval"):
+        say(AGREE)
+    pending = [
+        {
+            "kind": x["args"].get("action"),
+            "fields": x["args"],
+            "read_back": (x["response"] or {}).get("read_back") or "",
+        }
+        for x in proposed()
+        if (x["response"] or {}).get("status") == "proposed"
+    ]
+    return {"said": said, "replies": replies, "calls": calls, "usage": usage, "pending": pending,
+            "session_id": sid, "user": email}  # fmt: skip
+
+
 def rule_scores(case: dict, conv: dict) -> dict:
     text = " ".join(conv["replies"])
     pend = conv["pending"]
@@ -158,13 +227,24 @@ def rule_scores(case: dict, conv: dict) -> dict:
     if case.get("expected_action"):
         want = case["expected_action"]
         hits = [p for p in pend if p["kind"] == want["action"]]
-        out["action_ok"] = any(
-            all(p["fields"].get(k) == v for k, v in want["match"].items()) for p in hits
-        )
+
+        def fits(p) -> bool:
+            for k, v in want["match"].items():
+                if k == "approver_id" and p.get("read_back"):
+                    # remote: the server sets the approver; the read-back names who it is
+                    from app.policy.directory import load_directory
+
+                    if load_directory().employee(v)["name"] not in p["read_back"]:
+                        return False
+                elif p["fields"].get(k) != v:
+                    return False
+            return True
+
+        out["action_ok"] = any(fits(p) for p in hits)
     return out
 
 
-def evaluate(rows: list[dict], settings) -> dict:
+def evaluate(rows: list[dict], settings, judge_model: str = JUDGE) -> dict:
     import agentplatform
     import pandas as pd
     from agentplatform import types
@@ -180,7 +260,10 @@ def evaluate(rows: list[dict], settings) -> dict:
     df = pd.DataFrame(
         {
             "prompt": ["\n".join(r["said"]) for r in rows],
-            "response": ["\n".join(r["replies"]) for r in rows],
+            # A turn can end with tool calls only; it is scored as what the user saw: nothing.
+            "response": [
+                "\n".join(x for x in r["replies"] if x) or "(no reply text)" for r in rows
+            ],
             "reference": [r["reference"] for r in rows],
             # The policies plus the user's own record, which the agent reads with get_employee.
             "context": [
@@ -191,7 +274,7 @@ def evaluate(rows: list[dict], settings) -> dict:
     )
     # The service's default judge is not available to this project; the judge is set
     # explicitly to a model the project can call, on the global endpoint.
-    judge = f"projects/{settings.project}/locations/global/publishers/google/models/{JUDGE}"
+    judge = f"projects/{settings.project}/locations/global/publishers/google/models/{judge_model}"
     metrics = [
         types.LLMMetric(name="grounded", prompt_template=GROUNDED, judge_model=judge),
         types.RubricMetric.GENERAL_QUALITY(judge_model=judge),
@@ -252,6 +335,13 @@ async def main_async(args) -> int:
     print(f"{len(selected)} cases, text agent ({settings.text_model}) plus judge: under USD 0.50.")
     if args.estimate:
         return 0
+    remote = None
+    if args.agent_engine:
+        import agentplatform
+
+        parts = args.agent_engine.split("/")
+        client = agentplatform.Client(project=parts[1], location=parts[3])
+        remote = client.runtimes.get(name=args.agent_engine)
     sem = asyncio.Semaphore(args.parallel)
     rows: list[dict] = []
 
@@ -259,7 +349,11 @@ async def main_async(args) -> int:
         async with sem:
             started = time.monotonic()
             try:
-                conv = await converse(c)
+                conv = (
+                    await asyncio.to_thread(converse_remote, c, remote)
+                    if remote
+                    else await converse(c)
+                )
                 row = {"case": c["id"], "type": c["type"], **conv, "rules": rule_scores(c, conv)}
             except Exception as exc:  # recorded, never hidden
                 row = {"case": c["id"], "type": c["type"], "said": [c["question"]],
@@ -273,16 +367,27 @@ async def main_async(args) -> int:
 
     await asyncio.gather(*(one(c) for c in selected))
     rows.sort(key=lambda r: r["case"])
-    judged = evaluate(rows, settings)
+    judged = evaluate(rows, settings, REMOTE_JUDGE if remote else JUDGE)
     for r, g in zip(rows, judged["per_case"], strict=False):
         r["genai"] = g
+    second = evaluate(rows, settings, JUDGE) if remote else None
+    if second:  # the same conversations, scored by the agent's own model, for comparison
+        for r, g in zip(rows, second["per_case"], strict=False):
+            r["genai_same_model_judge"] = g
     RESULTS.mkdir(parents=True, exist_ok=True)
-    name = f"genai-eval-{time.strftime('%Y%m%d-%H%M%S')}"
+    name = f"genai-eval-{'agent-engine-' if remote else ''}{time.strftime('%Y%m%d-%H%M%S')}"
     (RESULTS / f"{name}.jsonl").write_text(
         "".join(json.dumps(r, ensure_ascii=False, default=str) + "\n" for r in rows),
         encoding="utf-8",
     )
     md = table(rows, judged["summary"])
+    md += (
+        f"\n\nAgent: {args.agent_engine or 'local ADK runner'}; "
+        f"judge: {REMOTE_JUDGE if remote else JUDGE}.\n"
+    )
+    if second:
+        md += f"\nSame conversations scored by {JUDGE} (the agent's own model): "
+        md += json.dumps(second["summary"]) + "\n"
     (RESULTS / f"{name}.md").write_text(md + "\n", encoding="utf-8")
     print(md)
     return 0
@@ -293,6 +398,7 @@ def main() -> int:
     ap.add_argument("--cases", nargs="*")
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--estimate", action="store_true")
+    ap.add_argument("--agent-engine", help="reasoningEngines resource name: run against it")
     return asyncio.run(main_async(ap.parse_args()))
 
 

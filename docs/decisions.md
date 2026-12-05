@@ -89,7 +89,7 @@ Checked on Google's official pages on 2026-12-05. "Vertex AI Search" is now "Age
 
 ### Decisions
 
-- **Grounding**: Agent Search data store in `global`, one uploaded chunk per clause (chunk id = clause id), Standard edition, plain search with no generated answer. Expected cost: about zero inside the free 10,000 queries. The in-memory index stays as the offline, test and fallback path. The search runs in `global`, so we do not claim the data stays in India.
+- **Grounding (planned, not built; for now an in-process BM25 index serves all retrieval)**: Agent Search data store in `global`, one uploaded chunk per clause (chunk id = clause id), Standard edition, plain search with no generated answer. Expected cost: about zero inside the free 10,000 queries. The in-memory index stays as the offline, test and fallback path. The search runs in `global`, so we do not claim the data stays in India.
 - **Gemini Enterprise app**: `global` location, Agent Runtime in asia-south1, the text root agent and the case summariser on `gemini-3.5-flash` (global endpoint). On 5 Dec the text agent on `gemini-3.1-flash-lite` misread the exception count it had just looked up (eval case G26), and only `gemini-3.1-flash-lite` and `gemini-3.5-flash` are callable for this project on the global endpoint, so the text model moved to `gemini-3.5-flash`. Depends on a Standard or Plus trial being available to the project owner's account (open question above).
 - **Evaluation service** runs in `us-central1` (not available in asia-south1); only synthetic data is sent.
 
@@ -108,3 +108,11 @@ On an Android phone with a Bluetooth headset, the agent's own question came back
 - **Short standalone confirm.** See "Strict confirm vocabulary" above.
 
 Trade-off: a user who says "confirm" over the end of the read-back is asked to say it again. That costs a second; it never costs a wrong action.
+
+## Speech evidence for a voice confirm (5 Dec 2026, after the false-accept test)
+
+The false-accept test (`eval/run_false_accept.py`) streams background noise with no user speech while a read-back is pending. In 1 of 9 runs (cafe babble) Gemini's input transcription produced "confirm" from the noise alone, and the gate committed. The gate now needs evidence of speech: the session keeps the level (dB) of every audio chunk from the microphone, and for a confirm compares the 90th-percentile level of the utterance window (from 2 s before its first transcribed words) with the 90th-percentile level of the background from 8 s to 2.5 s before it. Below 3 dB, the confirm is not accepted and the agent asks again; with no audio to measure (typed text, button), nothing changes. Percentile against percentile, so steady noise scores near 0 dB whatever its loudness.
+
+Trade-off: in loud noise a real confirm may need saying twice. It never makes a wrong action more likely.
+
+Known limit, stated in the README: the gate does not verify the speaker. A bystander's "confirm" during the 60 s window can commit.

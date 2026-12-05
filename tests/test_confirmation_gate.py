@@ -471,3 +471,20 @@ def test_read_back_fragments_never_commit(gate, store, fragment):
     propose_and_read_back(gate)
     assert not gate.on_user_transcript("S1", fragment).committed
     assert store.records() == []
+
+
+def test_confirm_without_speech_evidence_is_not_accepted(gate, store, audit):
+    """Transcription can produce "confirm" from steady noise alone: no rise in level, no commit."""
+    propose_and_read_back(gate)
+    held = gate.on_user_transcript("S1", "confirm", speech_margin_db=0.8)
+    assert held.outcome is Outcome.NO_SPEECH
+    assert store.records() == []
+    assert [r["reason"] for r in audit.rows() if r["event"] == "no_speech"] == [
+        "no speech above the background noise"
+    ]
+    assert gate.on_user_transcript("S1", "confirm", speech_margin_db=9.0).committed
+
+
+def test_unknown_speech_evidence_does_not_block(gate):
+    propose_and_read_back(gate)  # e.g. no microphone audio reached the server to measure
+    assert gate.on_user_transcript("S1", "confirm", speech_margin_db=None).committed

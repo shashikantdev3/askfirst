@@ -82,14 +82,23 @@ def test_approver_flow_over_http():
             ws, lambda e: e["type"] == "gate" and e["outcome"] == "submitted_for_approval"
         )
         ref = done["reference"]
-    rows = client.get("/api/approvals", params={"approver_id": "E201"}).json()["approvals"]
+    ravi, kavita = approver_token(client, "E201"), approver_token(client, "E202")
+    rows = client.get("/api/approvals", params={"token": ravi}).json()["approvals"]
     assert rows[0]["reference"] == ref and rows[0]["status"] == "awaiting_approver"
-    wrong = client.post(
-        f"/api/approvals/{ref}/decide", json={"approver_id": "E202", "approve": True}
-    )
-    assert wrong.status_code == 409
-    ok = client.post(f"/api/approvals/{ref}/decide", json={"approver_id": "E201", "approve": True})
+    # an id in the URL is not enough: no token, or a forged one, is refused
+    assert client.get("/api/approvals", params={"approver_id": "E201"}).status_code == 422
+    forged = client.get("/api/approvals", params={"token": "E201.0000"})
+    assert forged.status_code == 403
+    wrong = client.post(f"/api/approvals/{ref}/decide", json={"token": kavita, "approve": True})
+    assert wrong.status_code == 409  # signed in, but not the named approver
+    ok = client.post(f"/api/approvals/{ref}/decide", json={"token": ravi, "approve": True})
     assert ok.json()["outcome"] == "approved"
+
+
+def approver_token(client, approver_id: str) -> str:
+    r = client.post("/api/approver/token", json={"approver_id": approver_id})
+    assert r.status_code == 200
+    return r.json()["token"]
 
 
 def test_access_code_is_enforced():
@@ -160,7 +169,9 @@ def test_approval_request_gets_a_summary():
         done, _ = recv_until(
             ws, lambda e: e["type"] == "gate" and e["outcome"] == "submitted_for_approval"
         )
-    rows = client.get("/api/approvals", params={"approver_id": "E201"}).json()["approvals"]
+    rows = client.get("/api/approvals", params={"token": approver_token(client, "E201")}).json()[
+        "approvals"
+    ]
     row = next(r for r in rows if r["reference"] == done["reference"])
     assert "Shashikant Dev" in row["summary"]
     assert "2,50,000" in row["summary"]  # the exception ceiling

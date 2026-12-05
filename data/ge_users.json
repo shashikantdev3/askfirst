@@ -1,0 +1,13 @@
+{
+  "_note": "Demo mapping from the user id Gemini Enterprise passes to the agent (the signed-in user's email) to a Larkspur employee. Fictional addresses only. Real accounts are added at deploy time with the ASKFIRST_GE_USERS environment variable (JSON, same shape), never committed. Unknown users get ASKFIRST_GE_EMPLOYEE (default E101).",
+  "users": {
+    "shashikant.dev@larkspur.example": "E101",
+    "vikram.rao@larkspur.example": "E102",
+    "meera.iyer@larkspur.example": "E103",
+    "daniel.fernandes@larkspur.example": "E104",
+    "ravi.menon@larkspur.example": "E201",
+    "kavita.shah@larkspur.example": "E202",
+    "priya.raman@larkspur.example": "E301",
+    "neha.joshi@larkspur.example": "E302"
+  }
+}

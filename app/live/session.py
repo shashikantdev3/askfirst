@@ -18,8 +18,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import re
 import time
+from array import array
 from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -57,6 +59,8 @@ MIN_READ_BACK_CHARS = 20  # the model must have said something after proposing
 AGENT_AUDIO_BYTES_PER_SECOND = 24_000 * 2  # Gemini Live speaks 24 kHz, 16-bit mono PCM
 ECHO_TAIL_SECONDS = 0.7  # a speaker's echo and the room keep going a little after playback
 RECENT_AGENT_SECONDS = 45.0  # how far back an echo is compared with the agent's speech
+LEVEL_UTTERANCE_LEAD = 2.0  # the transcript's first words arrive after the speech starts
+LEVEL_BACKGROUND = (8.0, 2.5)  # background window: from 8 s to 2.5 s before the utterance
 REPEAT_SECONDS = 2.5  # ADK can resend a finished user transcript; the same text again is dropped
 
 # Gate outcomes the model is told about, so it can tell the user.
@@ -73,7 +77,23 @@ TELL_MODEL = {
     Outcome.STALE_CONFIRM,
     Outcome.NEEDS_APPROVER,
     Outcome.SPOKE_OVER_AGENT,
+    Outcome.NO_SPEECH,
 }
+
+
+def level_db(pcm16: bytes) -> float:
+    """RMS level of a 16-bit PCM chunk in dB full scale."""
+    samples = array("h")
+    samples.frombytes(pcm16[: len(pcm16) // 2 * 2])
+    if not samples:
+        return -120.0
+    power = sum(s * s for s in samples) / len(samples)
+    return 10 * math.log10(power / (32768.0**2) + 1e-12)
+
+
+def _p90(values: list[float]) -> float:
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(0.9 * len(ordered)))]
 
 
 def merge_fragment(buffer: str, text: str, finished: bool) -> str:
@@ -140,6 +160,7 @@ class LiveSession:
         self._agent_said: deque[tuple[float, str]] = deque(maxlen=20)
         self._last_user: tuple[float, str] = (float("-inf"), "")
         self._turn_open = False
+        self._levels: deque[tuple[float, float]] = deque(maxlen=4000)  # (time, dB) per chunk
         self._last_event = 0.0
 
     # ------------------------------------------------------------------ tools for the model
@@ -287,6 +308,7 @@ class LiveSession:
     # ------------------------------------------------------------------ from the client
 
     async def client_audio(self, pcm16k: bytes) -> None:
+        self._levels.append((self.clock(), level_db(pcm16k)))
         if self.link:
             await self.link.send_audio(pcm16k)
 
@@ -384,6 +406,19 @@ class LiveSession:
         said = [t for at, t in self._agent_said if at >= cutoff]
         return " ".join([*said, self._agent_buf])
 
+    def speech_margin_db(self, started: float | None) -> float | None:
+        """How far the microphone level rose for this utterance above the background before it
+        (90th percentile against 90th percentile). None without enough audio to judge."""
+        if started is None:
+            return None
+        now = self.clock()
+        far, near = LEVEL_BACKGROUND
+        utterance = [d for t, d in self._levels if started - LEVEL_UTTERANCE_LEAD <= t <= now]
+        background = [d for t, d in self._levels if started - far <= t < started - near]
+        if len(utterance) < 5 or len(background) < 10:
+            return None
+        return _p90(utterance) - _p90(background)
+
     def began_during_agent_audio(self, started: float | None) -> bool:
         return started is not None and started < self.agent_audio_until + ECHO_TAIL_SECONDS
 
@@ -402,6 +437,7 @@ class LiveSession:
             text,
             agent_speech=self.recent_agent_speech(),
             during_agent_audio=self.began_during_agent_audio(started),
+            speech_margin_db=self.speech_margin_db(started),
         )
         event = {"type": "transcript", "role": "user", "text": text, "final": True}
         if result.outcome is Outcome.ECHO:

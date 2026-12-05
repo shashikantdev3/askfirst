@@ -8,6 +8,9 @@ deployed agent runs the same tools, gate and Firestore store as the voice app. I
 Cloud Run service account (askfirst-run), which already has the Vertex AI, Firestore and
 BigQuery roles; the person deploying needs Service Account User on it (project owners have it).
 Re-running updates the same instance (matched by display name). Idle time is not billed.
+
+Deployed instance (6 Dec 2026):
+projects/241155576748/locations/asia-south1/reasoningEngines/8302359524778442752
 """
 
 from __future__ import annotations
@@ -41,7 +44,14 @@ def main() -> int:
         str(ROOT / "agent_engine" / "askfirst"),
     ]  # fmt: skip
     print(" ".join(cmd))
-    return subprocess.call(cmd, cwd=ROOT)
+    print(
+        "\nBuilding and deploying on Agent Engine: this takes 5 to 15 minutes, mostly with no "
+        "output. Do not press Ctrl+C. The resource name is printed at the end.\n",
+        flush=True,
+    )
+    # ADK asks once whether to share usage telemetry; answer no, so the deploy never waits on
+    # a prompt. (Change it any time with `adk telemetry enable`.)
+    return subprocess.run(cmd, cwd=ROOT, input="n\n", text=True).returncode
 
 
 if __name__ == "__main__":

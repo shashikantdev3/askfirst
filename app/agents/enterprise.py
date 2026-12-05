@@ -1,4 +1,6 @@
-"""AskFirst as a text agent for Agent Engine, registered in the Gemini Enterprise app.
+"""AskFirst as a text agent on Agent Engine (Agent Runtime), built to be registered in a
+Gemini Enterprise app (docs/gemini-enterprise.md). Deployed as
+projects/241155576748/locations/asia-south1/reasoningEngines/8302359524778442752.
 
 Same tools, same gate, same store as the voice app:
 - root agent `askfirst`: answers from policy with clause ids, asks for missing facts
@@ -35,15 +37,19 @@ role, limits and reporting line.
    returns, and cite the clause id (for example PRC-4.2). If nothing covers it, say so.
 2. search_policy returns facts_needed. If the user has not given one of them, ask that one
    question and stop. Never guess.
-3. For an action (log_spend_exception, file_compliance_ticket, request_approval) call
-   propose_action. It does NOT perform the action. Show the read_back text and the confirm_url,
-   and tell the user: "Nothing is done until you press Confirm on that page." Never say an action
-   is done. Fill clause_id yourself from the clauses you found; never ask the user for a clause
-   id, a category or an approver id. Write an approval request's subject and summary yourself.
+3. Only when the user asks for an action (log_spend_exception, file_compliance_ticket,
+   request_approval), or says yes to one you offered, call propose_action. For a question such
+   as "can I approve this?", answer it, then offer the next step ("Shall I prepare an approval
+   request to Ravi Menon?") and wait for a yes. propose_action does NOT perform the action.
+   Show the read_back text and the confirm_url, and tell the user: "Nothing is done until you
+   press Confirm on that page." Never say an action is done. Fill clause_id yourself from the
+   clauses you found; never ask the user for a clause id, a category or an approver id. Write
+   an approval request's subject and summary yourself.
 4. If propose_action returns needs_approver, explain why and offer request_approval to the right
    person in the reporting line. When you propose request_approval, first call case_summariser
    with the facts so the approver gets a neutral summary, and put it in the summary field.
-5. Be brief. Amounts the Indian way (two lakh). Never invent policies, people or numbers.
+5. Be brief. Amounts the Indian way (two lakh). Never invent policies, people or numbers. Refer
+   to people by name or as "they", never "he" or "she", also in what you pass to case_summariser.
 """
 
 SUMMARISER_INSTRUCTION = """\
@@ -51,6 +57,19 @@ Write a neutral case summary for an approver in 2 or 3 sentences, under 70 words
 facts given: who asks, for what, the amount, which clause sends it to an approver and why, and
 any risk flag. Do not recommend approving or rejecting. Refer to people by name or as "they".
 """
+
+
+def load_user_map() -> dict[str, str]:
+    """data/ge_users.json plus ASKFIRST_GE_USERS (JSON), keys case-folded."""
+    import json
+
+    from app.config import ROOT
+
+    users = json.loads((ROOT / "data" / "ge_users.json").read_text(encoding="utf-8"))["users"]
+    extra = os.environ.get("ASKFIRST_GE_USERS", "").strip()
+    if extra:
+        users.update(json.loads(extra))
+    return {k.strip().casefold(): v for k, v in users.items()}
 
 
 def _make_store(settings):
@@ -102,6 +121,14 @@ class EnterpriseTools:
         self.index = index or LexicalIndex()
         self.app_url = (app_url or os.environ.get("ASKFIRST_APP_URL", "")).rstrip("/")
         self.employee_id = employee_id or os.environ.get("ASKFIRST_GE_EMPLOYEE", "E101")
+        self.users = load_user_map()
+
+    def employee_for(self, user_id: str | None) -> str:
+        """The employee the signed-in user acts as: from the user map, else the demo default."""
+        return self.users.get((user_id or "").strip().casefold(), self.employee_id)
+
+    def _employee(self, tool_context) -> str:
+        return self.employee_for(getattr(tool_context, "user_id", None))
 
     def _session(self, tool_context) -> str:
         sid = getattr(getattr(tool_context, "session", None), "id", None) or "ge-session"
@@ -116,13 +143,13 @@ class EnterpriseTools:
         clauses = [h.to_dict() for h in self.index.search(query, k=4)]
         return {"clauses": clauses, "facts_needed": facts_for(c["clause_id"] for c in clauses[:3])}
 
-    def get_employee(self, employee_id: str = "") -> dict[str, Any]:
+    def get_employee(self, employee_id: str = "", tool_context=None) -> dict[str, Any]:
         """Look up an employee: role, limits, exception ceiling, reporting line.
 
         Args:
             employee_id: Employee id such as E201. Empty means the current user.
         """
-        view = self.directory.employee_view(employee_id or self.employee_id)
+        view = self.directory.employee_view(employee_id or self._employee(tool_context))
         return {"employee": view} if view else {"error": "no such employee"}
 
     def propose_action(
@@ -171,8 +198,9 @@ class EnterpriseTools:
         except ValueError:
             allowed = set()
         fields = {k: v for k, v in given.items() if k in allowed and v not in ("", 0, None)}
-        fields = self.directory.complete_fields(action, fields, self.employee_id)
-        result = self.gate.propose(self._session(tool_context), self.employee_id, action, fields)
+        employee = self._employee(tool_context)
+        fields = self.directory.complete_fields(action, fields, employee)
+        result = self.gate.propose(self._session(tool_context), employee, action, fields)
         out = {
             "status": str(result.outcome),
             "instruction": result.message,
@@ -211,7 +239,10 @@ def build_root_agent(tools: EnterpriseTools | None = None, model: str | None = N
         model=text_model,
         description="Answers Larkspur policy questions with clause ids, asks for missing facts, "
         "and prepares actions that the user confirms outside the chat.",
-        instruction=TEXT_INSTRUCTION.format(employee_id=tools.employee_id),
+        # Per user: Gemini Enterprise passes the signed-in user, mapped to an employee id.
+        instruction=lambda ctx: TEXT_INSTRUCTION.format(
+            employee_id=tools.employee_for(getattr(ctx, "user_id", None))
+        ),
         tools=[
             tools.search_policy,
             tools.get_employee,

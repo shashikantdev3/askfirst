@@ -226,7 +226,7 @@ function onGate(ev) {
     cancelled: "Cancelled", needs_approver: "Needs an approver", expired: "Expired",
     stale_confirm: "Changed, check again", reask: 'Please say "confirm"', not_read_back: "Not yet",
     invalid: "More details needed", already_committed: "Already done",
-    spoke_over_agent: 'Say "confirm" again' };
+    spoke_over_agent: 'Say "confirm" again', no_speech: 'Say "confirm" again' };
   if (!titles[ev.outcome]) return;
   const card = $("outcome-card");
   card.hidden = false;

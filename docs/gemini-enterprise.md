@@ -1,6 +1,6 @@
 # AskFirst in Gemini Enterprise: deploy, register, fallback
 
-The text channel is one ADK agent (`app/agents/enterprise.py`, packaged in `agent_engine/askfirst`): a root agent `askfirst` with three tools (`search_policy`, `get_employee`, `propose_action`) and a `case_summariser` sub-agent, on `gemini-3.5-flash`. It runs on Agent Engine (Agent Runtime) and is registered in a Gemini Enterprise app. It uses the same confirmation gate and the same Firestore store as the voice app, so typed text never commits: `propose_action` stores the pending action and returns a link to the AskFirst confirm page.
+The text channel is one ADK agent (`app/agents/enterprise.py`, packaged in `agent_engine/askfirst`): a root agent `askfirst` with three tools (`search_policy`, `get_employee`, `propose_action`) and a `case_summariser` sub-agent, on `gemini-3.5-flash`. It is deployed on Agent Engine (Agent Runtime) as `projects/241155576748/locations/asia-south1/reasoningEngines/8302359524778442752` (6 Dec 2026) and built to be registered in a Gemini Enterprise app; registration status is in the README plan table. It uses the same confirmation gate and the same Firestore store as the voice app, so typed text never commits: `propose_action` stores the pending action and returns a link to the AskFirst confirm page.
 
 ## 1. Deploy to Agent Engine (operator, about 10 minutes, no console clicks)
 
@@ -24,7 +24,7 @@ Expected: tool calls to `get_employee` and `search_policy`, then an answer citin
 
 If the deploy fails with a permission error on the service account: grant the Vertex AI Reasoning Engine service agent (`service-<project-number>@gcp-sa-aiplatform-re.iam.gserviceaccount.com`) the Service Account Token Creator role on `askfirst-run` (IAM, project owner), then run the deploy again.
 
-## 2. Gemini Enterprise trial and registration (project owner, Sunday 09:30, about 15 minutes)
+## 2. Gemini Enterprise trial and registration (project owner, about 15 minutes)
 
 Order matters: trial, app, licence, agent.
 
@@ -40,15 +40,14 @@ Order matters: trial, app, licence, agent.
 5. **Use it.** Open the app's web app link (app overview page), pick **AskFirst policy agent** under Agents, and type: `Can I approve a 4.2 lakh invoice from Brightline Tools?`, then `Raise an approval request for it, the tooling for the press line 2 rebuild is already delivered.` The second reply ends with a confirm link; open it, press Confirm, and the request appears on the approver page.
 6. **If the agent errors when called**: in IAM, grant the Discovery Engine service account (`service-<project-number>@gcp-sa-discoveryengine.iam.gserviceaccount.com`) **Vertex AI User** and **Vertex AI Viewer**, then try again.
 
-Screenshots for the README and video (save to `docs/img/`): the Agents list with "AskFirst policy agent", the chat with the clause answer, and the confirm page after the link. Trial terms and the licence are the project owner's to accept; the agent never accepts terms.
+Trial terms and the licence are the project owner's to accept.
 
 Registration uses one unit of a daily quota; a Plus licence allows 10 agent creations per user per day.
 
-## 3. If the trial refuses a personal Google account (fallback, stated honestly)
+## 3. If the trial is not available for the account
 
-What we show instead, and how we describe it:
+The agent still runs on Agent Runtime and can be checked without the Gemini Enterprise app:
 
-- **Agent Engine**: the same agent deployed on Agent Runtime, answering through `infra/query_agent_engine.py` and the Agent Runtime page in the console (screenshot of the resource and of a query). Wording: "deployed on Gemini Enterprise Agent Platform (Agent Runtime), ready to register in a Gemini Enterprise app"; not "running in Gemini Enterprise".
-- **Evaluation**: the Gen AI evaluation service results for this agent (`eval/results/genai-eval-*.md`).
-- **Registration**: this page as the exact path, with the refusal message as a screenshot, so the gap is visible and specific.
-- The README, brief and video say "registered in Gemini Enterprise" only if step 2 actually worked.
+- `infra/query_agent_engine.py` sends it a question and prints its answer and tool calls.
+- The Agent Runtime page in the Cloud console shows the resource and its logs.
+- `eval/run_genai_eval.py` scores it with Google's Gen AI evaluation service.

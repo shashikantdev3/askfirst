@@ -390,3 +390,30 @@ def test_session_is_busy_while_an_action_or_turn_is_open():
             assert not h.session.busy()
 
     run(scenario())
+
+
+def test_confirm_needs_a_rise_in_microphone_level():
+    import array
+    import math
+
+    def chunk(amplitude: int) -> bytes:
+        return array.array("h", [int(amplitude * math.sin(i / 3)) for i in range(640)]).tobytes()
+
+    async def scenario():
+        async with Harness(RuleBrain()) as h:
+            now = [1000.0]
+            h.session.clock = lambda: now[0]
+            await h.say(EXCEPTION)
+            for _ in range(200):  # 8 s of steady background noise, 40 ms chunks
+                now[0] += 0.04
+                await h.session.client_audio(chunk(1500))
+            await h.say("Confirm.")  # transcribed, but the level never rose
+            assert "no_speech" in h.gate_outcomes()
+            assert h.store.records() == []
+            for i in range(200):  # background, then a real voice well above it
+                now[0] += 0.04
+                await h.session.client_audio(chunk(9000 if i > 180 else 1500))
+            await h.say("Confirm.")
+            assert "committed" in h.gate_outcomes()
+
+    run(scenario())

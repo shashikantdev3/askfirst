@@ -49,11 +49,20 @@ $("code-row").hidden = !cfg.needs_code;
 $("code").value = params.get("code") || "";
 
 let lastKey = "";
+let token = "";  // demo approver sign-in: a token bound to the selected approver
+async function signIn() {
+  token = "";
+  const r = await fetch("/api/approver/token", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ approver_id: $("approver").value, code: $("code").value }),
+  });
+  if (r.ok) token = (await r.json()).token;
+}
 async function load() {
-  const q = new URLSearchParams({ approver_id: $("approver").value, code: $("code").value });
-  const r = await fetch(`/api/approvals?${q}`);
+  if (!token) await signIn();
+  const r = token ? await fetch(`/api/approvals?${new URLSearchParams({ token })}`) : null;
   const tbody = $("rows");
-  if (!r.ok) { $("msg").textContent = "Access code needed."; return; }
+  if (!r || !r.ok) { $("msg").textContent = "Access code needed."; return; }
   const { approvals } = await r.json();
   if ($("msg").textContent === "Access code needed.") $("msg").textContent = "";
   const key = $("approver").value + JSON.stringify(approvals.map((a) => [a.reference, a.status, a.summary]));
@@ -102,14 +111,14 @@ async function load() {
 async function decide(reference, approve) {
   const r = await fetch(`/api/approvals/${encodeURIComponent(reference)}/decide`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ approver_id: $("approver").value, approve, code: $("code").value }),
+    body: JSON.stringify({ token, approve }),
   });
   $("msg").textContent = (await r.json()).message;
   load();
 }
 
-$("load").onclick = load;
-$("approver").onchange = load;
+$("load").onclick = async () => { await signIn(); lastKey = ""; load(); };
+$("approver").onchange = async () => { await signIn(); lastKey = ""; load(); };
 load();
 setInterval(load, 3000);
 </script>
