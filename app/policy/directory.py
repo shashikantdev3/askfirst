@@ -133,16 +133,91 @@ class Directory:
         v = self.vendor_exact(name)
         return bool(v and v["status"] == "approved")
 
+    # ------------------------------------------------------------ who approves (policy, not model)
+
+    def _by_role(self, role: str) -> dict[str, Any] | None:
+        return next((dict(e) for e in self.employees.values() if e["role"] == role), None)
+
+    def dpo(self) -> dict[str, Any] | None:
+        return next(
+            (dict(e) for e in self.employees.values() if "data protection" in e["title"].lower()),
+            None,
+        )
+
+    def vendor_in(self, *texts: str) -> dict[str, Any] | None:
+        """A vendor from the vendor master named in any of the texts (exact name, any case)."""
+        joined = " ".join(t for t in texts if t).casefold()
+        return next((dict(v) for n, v in self.vendors.items() if n.casefold() in joined), None)
+
+    def route(
+        self, employee_id: str, *, amount: int | None, vendor: dict | None, clause: str = ""
+    ) -> tuple[dict[str, Any], str, str] | None:
+        """Who must approve, under which clause, and why. None when policy does not say.
+
+        Order: data transfers (DPO), high-risk vendor or above 25 lakh (CFO), spend exceptions
+        used up (a director), otherwise the next approver up whose limit covers the amount.
+        """
+        clause = (clause or "").upper()
+        emp = self.employee(employee_id)
+        if clause in ("DSH-2.3", "DSH-5.2"):
+            dpo = self.dpo()
+            return (dpo, clause, "it needs the Data Protection Officer's approval") if dpo else None
+        cfo = self._by_role("cfo")
+        if vendor and vendor.get("risk") == "high" and cfo:
+            return cfo, "PRC-3.4", f"{vendor['name']} is a high-risk vendor"
+        if amount and amount > 2_500_000 and cfo:
+            return cfo, "PRC-5.2", "it is above 25 lakh"
+        if not emp or not amount:
+            return None
+        used = emp.get("exceptions_used_this_quarter", 0)
+        if amount <= emp["exception_ceiling_inr"] and used >= MAX_EXCEPTIONS_PER_QUARTER:
+            director = next(
+                (b for b in self.chain(employee_id) if b["role"] in ("director", "cfo")), None
+            )
+            if director:
+                return director, "PRC-4.4", "both spend exceptions this quarter are used"
+        boss = self.approver_for(employee_id, amount)
+        if boss:
+            return boss, "PRC-5.1", "it is above the exception ceiling"
+        return None
+
+    def escalation_note(self, employee_id: str, kind: Any, fields: Any) -> str | None:
+        """For a spend exception the user cannot confirm: why, under which clause, and who."""
+        if str(kind) != "log_spend_exception":
+            return None
+        vendor = self.vendor_exact(getattr(fields, "vendor", ""))
+        if vendor and vendor["status"] != "approved":
+            boss = self.approver_for(employee_id, fields.amount_inr)
+            who = (
+                f" The approver is {boss['name']}, {boss['title']} (id {boss['id']})."
+                if boss
+                else ""
+            )
+            return f"Reason: the vendor is not on the approved list (clause PRC-4.3).{who}"
+        found = self.route(
+            employee_id, amount=fields.amount_inr, vendor=vendor or None, clause=fields.clause_id
+        )
+        if not found:
+            return None
+        boss, clause, why = found
+        return (
+            f"Reason: {why} (clause {clause}). The approver is {boss['name']}, {boss['title']} "
+            f"(id {boss['id']}). Use that id and clause in request_approval."
+        )
+
     # ------------------------------------------------------------ field defaults
 
-    def complete_fields(self, action: str, fields: dict[str, Any]) -> dict[str, Any]:
+    def complete_fields(
+        self, action: str, fields: dict[str, Any], employee_id: str | None = None
+    ) -> dict[str, Any]:
         """Fill fields the server can know for sure, so the user is not asked for them.
 
         Spend category comes from the vendor master; a ticket's category comes from the policy
         of the clause it cites (DSH: data sharing, PRC: procurement, TRV: travel). Severity
         defaults to medium unless the model set it; it is read back, so the user can change it.
-        An approval request without a summary reuses its subject. Nothing here touches amounts,
-        vendors or approvers.
+        An approval request without a summary reuses its subject, and its approver and clause are
+        set from policy (see route): the model cannot pick a softer approver. Nothing here touches
+        amounts or vendors.
         """
         out = dict(fields)
         if action == "log_spend_exception" and not out.get("category"):
@@ -159,6 +234,19 @@ class Directory:
             out.setdefault("severity", "medium")
         if action == "request_approval" and out.get("subject") and not out.get("summary"):
             out["summary"] = out["subject"]  # the model's own words; the summariser adds detail
+        if action == "request_approval" and employee_id:
+            # The approver comes from policy and the reporting line, never from the model.
+            vendor = self.vendor_in(str(out.get("subject", "")), str(out.get("summary", "")))
+            found = self.route(
+                employee_id,
+                amount=out.get("amount_inr"),
+                vendor=vendor,
+                clause=str(out.get("clause_id", "")),
+            )
+            if found:
+                boss, clause, _why = found
+                out["approver_id"] = boss["id"]
+                out["clause_id"] = clause
         return out
 
     # ------------------------------------------------------------ server-side tier rule

@@ -34,7 +34,11 @@ function start() {
   ws.binaryType = "arraybuffer";
   ws.onopen = () => ws.send(JSON.stringify({ type: "start", employee_id: $("employee").value, code: state.code }));
   ws.onmessage = (m) => (typeof m.data === "string" ? onEvent(JSON.parse(m.data)) : playPcm(m.data));
-  ws.onclose = () => { stopMic(); setTimer(null); addSystem("Session ended."); };
+  ws.onclose = () => {
+    stopMic(); setTimer(null);
+    if (!state.ended) addSystem("Session ended.");
+    offerRestart();
+  };
   state.ws = ws;
 }
 
@@ -48,6 +52,7 @@ function onEvent(ev) {
       const e = ev.employee;
       $("who").textContent = `${e.name}, ${e.title}. Limit Rs ${inr(e.approval_limit_inr)}, exception ceiling Rs ${inr(e.exception_ceiling_inr)}.`;
       state.limit = ev.limit_seconds;
+      $("timer").title = `Each voice session is limited to ${Math.round(ev.limit_seconds / 60)} minutes to keep the demo within budget. Start a new one any time.`;
       setTimer(Date.now());
       addSystem(ev.model === "live" ? "Connected. Tap to talk." :
         'Offline model. Type questions; type "/say confirm" to simulate speaking.');
@@ -75,7 +80,9 @@ function onEvent(ev) {
       state.agentBubble = null;
       break;
     case "ended":
-      addSystem(`Session ended: ${ev.reason}.`);
+      state.ended = true;
+      addSystem(ev.message || `Session ended: ${ev.reason}.`);
+      offerRestart();
       break;
     case "error":
       if ($("app").hidden) $("signin-error").textContent = ev.message;
@@ -93,7 +100,7 @@ function onTranscript(ev) {
     $("transcript").append(bubble);
     if (role === "user") state.userBubble = bubble; else state.agentBubble = bubble;
   }
-  bubble.textContent = ev.text;
+  bubble.textContent = role === "agent" ? refsAsWritten(ev.text) : ev.text;
   bubble.classList.toggle("partial", !ev.final);
   if (ev.typed) bubble.classList.add("typed");
   if (ev.echo) bubble.classList.add("echo");
@@ -105,12 +112,28 @@ function onTranscript(ev) {
   $("transcript").scrollTop = $("transcript").scrollHeight;
 }
 
+// Speech says "SE 0103"; the card and the register write SE-0103. Show it the same way.
+function refsAsWritten(text) {
+  return (text || "").replace(/\b(SE|CT|AR)[\s-]*(\d{4})\b/g, "$1-$2");
+}
+
 // A cut-off "One" (from "one moment") or a lone number is not worth a bubble.
 function isFiller(text) {
   const words = (text || "").trim().split(/\s+/).filter(Boolean);
   if (words.length >= 2) return false;
   const w = (words[0] || "").toLowerCase().replace(/[^a-z0-9]/g, "");
   return !["yes", "no", "done", "haan", "nahi"].includes(w);
+}
+
+// One tap to start again: same person, same code, a fresh voice session.
+function offerRestart() {
+  if (document.querySelector("#transcript .restart")) return;
+  const b = document.createElement("button");
+  b.className = "primary restart";
+  b.textContent = "Start a new session";
+  b.onclick = () => { b.remove(); state.ended = false; start(); };
+  $("transcript").append(b);
+  $("transcript").scrollTop = $("transcript").scrollHeight;
 }
 
 function addSystem(text) {
@@ -306,7 +329,8 @@ async function startMic() {
     src.connect(node);
     state.mic = { stream, ctx };
     $("mic").setAttribute("aria-pressed", "true");
-    $("mic-label").textContent = "Listening. Tap to mute";
+    $("mic-label").textContent = "Listening";
+    $("mic").title = "Listening. Tap to mute the microphone";
   } catch (err) {
     addSystem(`Microphone not available: ${err.message}. You can type instead.`);
   }
@@ -319,6 +343,7 @@ function stopMic() {
   state.mic = null;
   $("mic").setAttribute("aria-pressed", "false");
   $("mic-label").textContent = "Tap to talk";
+  $("mic").title = "Talk";
   drawLevel(0);
 }
 

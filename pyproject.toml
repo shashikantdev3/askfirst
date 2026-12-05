@@ -25,6 +25,10 @@ eval = [
     "numpy>=1.26",
     "soundfile>=0.12",
 ]
+# Agent Engine deploy and Google's Gen AI evaluation service. Not in the Cloud Run image.
+agent = [
+    "google-cloud-agentplatform[adk,agent-engines,evaluation]>=2.2",
+]
 docs = [
     "fpdf2>=2.8",
 ]

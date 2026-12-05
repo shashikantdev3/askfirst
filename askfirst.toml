@@ -5,7 +5,7 @@
 [models]
 live_model = "gemini-3.8-live"
 live_location = "asia-south1"        # fallback: us-central1
-text_model = "gemini-3.1-flash-lite" # eval scoring and offline text runs
+text_model = "gemini-3.5-flash"      # text agent (Agent Engine), case summariser
 text_location = "global"             # text models are not served in asia-south1
 embedding_model = "gemini-embedding-001"
 embedding_location = "asia-south1"

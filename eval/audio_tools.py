@@ -71,6 +71,23 @@ def babble(
     return out / (np.max(np.abs(out)) + 1e-9)
 
 
+def factory(n: int, rng: np.random.Generator) -> np.ndarray:
+    """Shop floor, synthesised: mains-frequency machine hum with harmonics, a motor whine,
+    broadband air noise, and regular metal impacts (a press or a riveter)."""
+    t = np.arange(n) / RATE
+    hum = sum(np.sin(2 * np.pi * 100 * k * t + rng.uniform(0, 6.3)) / k for k in range(1, 6))
+    whine = 0.3 * np.sin(2 * np.pi * (1850 + 40 * np.sin(2 * np.pi * 0.2 * t)) * t)
+    air = pink_noise(n, rng)
+    impacts = np.zeros(n)
+    period = int(RATE * rng.uniform(0.7, 0.9))
+    for start in range(int(rng.integers(0, period)), n, period):
+        k = min(1600, n - start)
+        ring = np.sin(2 * np.pi * 2400 * np.arange(k) / RATE) + rng.standard_normal(k)
+        impacts[start : start + k] += ring * np.exp(-np.arange(k) / 250)
+    out = 0.5 * hum / 2.3 + whine + 0.6 * air + 0.8 * impacts
+    return (out / (np.max(np.abs(out)) + 1e-9)).astype(np.float32)
+
+
 def mix(speech: np.ndarray, noise: np.ndarray, snr_db: float | None) -> np.ndarray:
     """Mix noise under speech at snr_db (None = clean). Noise loops to the speech length."""
     if snr_db is None:

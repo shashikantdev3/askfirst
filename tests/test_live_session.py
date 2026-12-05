@@ -276,6 +276,7 @@ def test_answer_cites_a_clause():
         ("see clause dsh-3.1 and TRV-2.1", ["DSH-3.1", "TRV-2.1"]),
         ("clause PRC four", []),
         ("clause PRC 4 point 2", ["PRC-4.2"]),
+        ("Under clause TRV 3 3.", ["TRV-3.3"]),
     ],
 )
 def test_clause_ids_in_speech(text, ids):
@@ -370,5 +371,22 @@ def test_duplicate_final_transcript_is_dropped():
             await h.link.queue.put(UserTranscript("Confirm.", finished=True))  # resent turn
             await h.settle()
             assert "no_pending" not in h.gate_outcomes()
+
+    run(scenario())
+
+
+def test_session_is_busy_while_an_action_or_turn_is_open():
+    """The server waits for busy() to clear before ending a timed-out session."""
+
+    async def scenario():
+        async with Harness(RuleBrain()) as h:
+            now = [1000.0]
+            h.session.clock = lambda: now[0]
+            await h.say(EXCEPTION)
+            assert h.session.busy()  # the read-back is waiting for the user
+            await h.say("Confirm.")
+            assert "committed" in h.gate_outcomes()
+            now[0] += 10  # the reply is over and nothing is pending
+            assert not h.session.busy()
 
     run(scenario())

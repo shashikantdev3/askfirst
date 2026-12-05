@@ -39,6 +39,7 @@ from app.store.seed import reset_and_seed
 
 log = logging.getLogger("askfirst")
 WEB = ROOT / "web"
+SESSION_GRACE_SECONDS = 90  # at most this long past the limit, to finish a turn
 
 
 @dataclass
@@ -118,6 +119,7 @@ def build_runtime(
         get_employee=directory.employee,
         tier_rule=directory.tier_rule,
         known_names=directory.is_known_vendor,
+        escalation_note=directory.escalation_note,
         ttl_seconds=settings.pending_ttl_seconds,
     )
     mode = model_mode or os.environ.get("ASKFIRST_MODEL", "fake")
@@ -396,14 +398,26 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
         tasks = [asyncio.create_task(pump_client()), asyncio.create_task(session.run())]
         try:
-            done, _ = await asyncio.wait(
-                tasks,
-                timeout=rt.settings.session_time_limit_seconds,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
+            limit = rt.settings.session_time_limit_seconds
+            done, _ = await asyncio.wait(tasks, timeout=limit, return_when=asyncio.FIRST_COMPLETED)
             if not done:
+                # Never cut a turn: let a pending read-back, a reply or a commit finish first.
+                grace_end = time.monotonic() + SESSION_GRACE_SECONDS
+                while (
+                    session.busy()
+                    and time.monotonic() < grace_end
+                    and not any(t.done() for t in tasks)
+                ):
+                    await asyncio.sleep(0.5)
                 with contextlib.suppress(Exception):
-                    await emit({"type": "ended", "reason": "time limit"})
+                    await emit(
+                        {
+                            "type": "ended",
+                            "reason": "time limit",
+                            "message": f"Session ended after {round(limit / 60)} minutes. "
+                            "Start a new one any time.",
+                        }
+                    )
         except WebSocketDisconnect:
             pass
         finally:

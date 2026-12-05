@@ -16,6 +16,7 @@ You speak with {name}, {title}, employee id {id}, role {role}.
 Their approval limit is INR {limit} and their spend exception ceiling is INR {ceiling}.
 They have {exceptions_left} spend exception(s) left this quarter.
 Their reporting line, nearest first: {chain}.
+Approved vendors (name: category, risk): {vendors}.
 
 How you work:
 1. Answer only from the company policies. Before answering any policy question, call
@@ -74,6 +75,16 @@ def policy_text() -> str:
     return chr(10).join(f"{c.id} ({c.policy_title}): {c.text}" for c in load_clauses())
 
 
+def vendor_text() -> str:
+    from app.policy.directory import load_directory
+
+    return "; ".join(
+        f"{v['name']}: {v['category']}, {v['risk']} risk"
+        + ("" if v["status"] == "approved" else f", {v['status']}")
+        for v in load_directory().vendors.values()
+    )
+
+
 def build_instruction(employee_view: dict[str, Any], include_policies: bool = False) -> str:
     chain = (
         ", ".join(
@@ -92,6 +103,7 @@ def build_instruction(employee_view: dict[str, Any], include_policies: bool = Fa
         ceiling=format_inr(employee_view["exception_ceiling_inr"]),
         exceptions_left=employee_view.get("exceptions_left_this_quarter", 0),
         chain=chain,
+        vendors=vendor_text(),
         server=SERVER_PREFIX,
         typed=TYPED_PREFIX,
     ) + (POLICY_BLOCK.replace("{clauses}", policy_text()) if include_policies else "")

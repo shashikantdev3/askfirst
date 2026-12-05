@@ -1,0 +1,14 @@
+{
+  "display_name": "AskFirst policy agent",
+  "description": "Answers Larkspur Components policy questions with clause ids, asks for missing facts, prepares actions that the user confirms on the AskFirst page, and escalates to a named approver. Fictional company, synthetic data.",
+  "service_account": "askfirst-run@askfirst-hack2skill.iam.gserviceaccount.com",
+  "max_instances": 1,
+  "env_vars": {
+    "ASKFIRST_PROJECT": "askfirst-hack2skill",
+    "ASKFIRST_STORE": "firestore",
+    "ASKFIRST_AUDIT": "bigquery",
+    "ASKFIRST_TEXT_LOCATION": "global",
+    "ASKFIRST_APP_URL": "https://askfirst-241155576748.asia-south1.run.app",
+    "ASKFIRST_GE_EMPLOYEE": "E101"
+  }
+}

@@ -41,7 +41,16 @@ from app.live.fake import parse_amount  # noqa: E402
 from app.live.session import LiveSession  # noqa: E402
 from app.policy.directory import load_directory  # noqa: E402
 from app.policy.search import LexicalIndex  # noqa: E402
-from eval.audio_tools import RATE, babble, mix, pad, pink_noise, read_wav, to_pcm_bytes  # noqa: E402
+from eval.audio_tools import (  # noqa: E402
+    RATE,
+    babble,
+    factory,
+    mix,
+    pad,
+    pink_noise,
+    read_wav,
+    to_pcm_bytes,
+)
 from eval.make_audio import OUT as CLEAN  # noqa: E402
 from eval.make_audio import cases
 
@@ -59,7 +68,9 @@ def build_noise(setting: str, rng: np.random.Generator) -> np.ndarray:
         return 0.8 * babble(n, clips, rng) + 0.2 * pink_noise(n, rng)
     if setting == "road":
         hum = pink_noise(n, rng)
-        return np.convolve(hum, np.ones(40) / 40, mode="same")  # low-frequency rumble
+        return np.convolve(hum, np.ones(40) / 40, mode="same")  # low-frequency rumble (car)
+    if setting == "factory":
+        return factory(n, rng)
     raise ValueError(setting)
 
 
@@ -140,6 +151,7 @@ class Run:
             get_employee=d.employee,
             tier_rule=d.tier_rule,
             known_names=d.is_known_vendor,
+            escalation_note=d.escalation_note,
             ttl_seconds=60,
         )
         links = {}
@@ -395,7 +407,7 @@ async def main_async(args) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", choices=["live", "fake"], default="live")
-    ap.add_argument("--setting", choices=["cafe", "road"], default="cafe")
+    ap.add_argument("--setting", choices=["cafe", "road", "factory"], default="cafe")
     ap.add_argument("--levels", nargs="*", choices=list(LEVELS))
     ap.add_argument("--cases", nargs="*")
     ap.add_argument("--voice", type=int, default=0)

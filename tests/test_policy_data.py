@@ -265,12 +265,82 @@ def test_exception_count_is_per_quarter_and_per_person(directory):
 
 
 def test_seed_tells_the_prc_4_4_story():
-    """Meera (E103) has used both exceptions this quarter in the seed; Asha (E101) has none."""
+    """Meera (E103) has used both exceptions this quarter in the seed; Shashikant (E101) has one."""
     import json
 
     from app.config import ROOT
 
     seed = json.loads((ROOT / "data" / "seed.json").read_text(encoding="utf-8"))["records"]
-    meera = [r for r in seed if r["employee_id"] == "E103" and r["kind"] == "log_spend_exception"]
-    assert len(meera) == 2
-    assert not [r for r in seed if r["employee_id"] == "E101"]
+
+    def used(emp):
+        return [r for r in seed if r["employee_id"] == emp and r["kind"] == "log_spend_exception"]
+
+    assert len(used("E103")) == 2
+    assert len(used("E101")) == 1  # the demo's next exception is Shashikant's second
+
+
+def test_demo_sequence_second_exception_logs_third_goes_to_ravi():
+    """The demo from a clean reset: Shashikant Dev (E101) logs SE-0103, their second this quarter;
+    a third exception is refused and routed to their director under PRC-4.4."""
+    from app.gate import ConfirmationGate, MemoryAudit, MemoryStore, Outcome
+    from app.policy.directory import load_directory
+    from app.store.seed import reset_and_seed
+
+    store = MemoryStore()
+    reset_and_seed(store)
+    now = 1796471853.0  # 5 Dec 2026, the same quarter as the seed
+    d = load_directory().with_store(store, clock=lambda: now)
+    gate = ConfirmationGate(
+        store, MemoryAudit(), get_employee=d.employee, tier_rule=d.tier_rule,
+        escalation_note=d.escalation_note, clock=lambda: now,
+    )  # fmt: skip
+    assert d.employee_view("E101")["exceptions_left_this_quarter"] == 1
+    fields = {
+        "vendor": "Deccan Hydraulics", "amount_inr": 240000, "category": "hydraulic spares",
+        "justification": "Press line 2 is down", "clause_id": "PRC-4.2",
+    }  # fmt: skip
+    p = gate.propose("S1", "E101", "log_spend_exception", fields)
+    gate.mark_read_back("S1", p.action_id)
+    done = gate.on_user_transcript("S1", "Confirm.")
+    assert (done.outcome, done.reference) == (Outcome.COMMITTED, "SE-0103")
+    third = gate.propose("S1", "E101", "log_spend_exception", {**fields, "amount_inr": 220000})
+    assert third.outcome is Outcome.NEEDS_APPROVER
+    assert "PRC-4.4" in third.message and "Ravi Menon" in third.message
+    assert [r["reference"] for r in store.records() if r["employee_id"] == "E101"] == [
+        "SE-0102",
+        "SE-0103",
+    ]
+
+
+@pytest.mark.parametrize(
+    "employee,fields,approver,clause",
+    [
+        # G36: above Shashikant's ceiling -> next approver up with a high enough limit
+        ("E101", {"subject": "Brightline Tools invoice", "amount_inr": 420000}, "E201", "PRC-5.1"),
+        # G39: high-risk vendor -> CFO, whatever the model said
+        ("E101", {"subject": "Zentrix Fasteners order", "amount_inr": 40000,
+                  "approver_id": "E201", "clause_id": "PRC-2.6"}, "E301", "PRC-3.4"),
+        # G38: above 25 lakh -> CFO
+        ("E201", {"subject": "Kaveri Castings order", "amount_inr": 3000000}, "E301", "PRC-5.2"),
+        # G37: exceptions used up -> a director
+        ("E103", {"subject": "Kaveri Castings order", "amount_inr": 220000}, "E202", "PRC-4.4"),
+        # G40: EU data transfer -> DPO
+        ("E104", {"subject": "EU data to India", "clause_id": "DSH-5.2"}, "E302", "DSH-5.2"),
+    ],
+)  # fmt: skip
+def test_approver_is_set_by_policy_not_by_the_model(directory, employee, fields, approver, clause):
+    out = directory.complete_fields(
+        "request_approval", {"summary": "x", "approver_id": "E999", **fields}, employee
+    )
+    assert (out["approver_id"], out["clause_id"]) == (approver, clause)
+
+
+def test_needs_approver_note_names_reason_and_person(directory):
+    from app.gate.actions import ActionKind, SpendExceptionFields
+
+    f = SpendExceptionFields(
+        vendor="Kaveri Castings", amount_inr=220000, category="castings",
+        justification="Line stops", clause_id="PRC-4.2",
+    )  # fmt: skip
+    note = directory.escalation_note("E103", ActionKind.LOG_SPEND_EXCEPTION, f)
+    assert "PRC-4.4" in note and "Kavita Shah" in note and "E202" in note

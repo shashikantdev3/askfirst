@@ -62,6 +62,8 @@ One short text call to `gemini-3.8-live` in `asia-south1`, then one 5-second aud
 
 ## 8. Gemini Enterprise trial (for the Gemini Enterprise scene)
 
+The full sequence (Agent Engine deploy, trial, app, licence, agent registration, fallback) is in [gemini-enterprise.md](gemini-enterprise.md). Summary:
+
 1. Open `console.cloud.google.com/freetrial?redirectPath=gemini-enterprise` signed in with the account that owns the project. Choose the **Plus** (or Standard) 30-day trial for this project, location **global**. Business edition is not enough: only Standard and Plus can add custom ADK agents.
 2. If it refuses a personal @gmail.com account or asks for a Workspace or Cloud Identity organisation, stop here; the open question for the organisers is: "Can a personal Google account start a Gemini Enterprise Standard or Plus trial and register a custom ADK agent on Agent Runtime?"
 3. If it works: give the operator's account a licence and the Gemini Enterprise Admin and User roles. The operator deploys the agent to Agent Runtime, then adds it in the console under Agents > Add agent > Custom agent via Agent Runtime, with the agent's resource path.

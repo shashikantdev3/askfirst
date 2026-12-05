@@ -21,6 +21,7 @@ GOLDEN = ROOT / "eval" / "golden.jsonl"
 PHRASES = {
     "confirm": "Confirm.",
     "cancel": "No, cancel it.",
+    "agree": "Yes, please send it to the approver.",
 }
 BABBLE_LINES = [
     "Did you see the match last night, it went to the final over.",
@@ -32,14 +33,19 @@ BABBLE_LINES = [
 ]
 
 
-def cases(types=("action",)) -> list[dict]:
+ALL_TYPES = ("answer", "follow_up", "action", "escalation")
+
+
+def cases(types=("action",), langs=("en",)) -> list[dict]:
     rows = [json.loads(line) for line in GOLDEN.read_text(encoding="utf-8").splitlines() if line]
-    return [r for r in rows if r["type"] in types and r.get("lang", "en") == "en"]
+    return [r for r in rows if r["type"] in types and r.get("lang", "en") in langs]
 
 
 def plan() -> list[tuple[str, str]]:
-    items = [(f"{c['id']}_q", c["question"]) for c in cases()]
-    items += [(f"{c['id']}_a", c["answer_if_asked"]) for c in cases() if c.get("answer_if_asked")]
+    every = cases(ALL_TYPES, langs=("en", "hinglish"))  # Hinglish is read by an en-IN voice
+    items = [(f"{c['id']}_q", c["question"]) for c in every]
+    items += [(f"{c['id']}_a", c["answer_if_asked"]) for c in every if c.get("answer_if_asked")]
+    items += [(f"{c['id']}_f", c["follow_up_reply"]) for c in every if c.get("follow_up_reply")]
     items += list(PHRASES.items())
     items += [(f"babble_{i}", t) for i, t in enumerate(BABBLE_LINES)]
     return items

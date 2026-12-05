@@ -90,7 +90,7 @@ Checked on Google's official pages on 2026-12-05. "Vertex AI Search" is now "Age
 ### Decisions
 
 - **Grounding**: Agent Search data store in `global`, one uploaded chunk per clause (chunk id = clause id), Standard edition, plain search with no generated answer. Expected cost: about zero inside the free 10,000 queries. The in-memory index stays as the offline, test and fallback path. The search runs in `global`, so we do not claim the data stays in India.
-- **Gemini Enterprise app**: `global` location, Agent Runtime in asia-south1, the text root agent on `gemini-3.1-flash-lite`. Depends on a Standard or Plus trial being available to the project owner's account (open question above).
+- **Gemini Enterprise app**: `global` location, Agent Runtime in asia-south1, the text root agent and the case summariser on `gemini-3.5-flash` (global endpoint). On 5 Dec the text agent on `gemini-3.1-flash-lite` misread the exception count it had just looked up (eval case G26), and only `gemini-3.1-flash-lite` and `gemini-3.5-flash` are callable for this project on the global endpoint, so the text model moved to `gemini-3.5-flash`. Depends on a Standard or Plus trial being available to the project owner's account (open question above).
 - **Evaluation service** runs in `us-central1` (not available in asia-south1); only synthetic data is sent.
 
 ### Cloud Run during judging (estimate from list prices, asia-south1 is Tier 1)

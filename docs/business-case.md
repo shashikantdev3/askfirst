@@ -16,7 +16,7 @@ Mid-size manufacturers run on approval limits, vendor rules, data-sharing rules 
 
 | Persona | Example (fictional) | Needs | What AskFirst does |
 |---|---|---|---|
-| Employee | Asha Kulkarni, maintenance manager, Pune plant | A fast, correct answer while the line is down; the paperwork done without a form | Answers by voice with the clause, asks for the missing fact, prepares the action, commits only on her "confirm" |
+| Employee | Shashikant Dev, maintenance manager, Pune plant | A fast, correct answer while the line is down; the paperwork done without a form | Answers by voice with the clause, asks for the missing fact, prepares the action, commits only on their own "confirm" |
 | Approver | Ravi Menon, director, operations | Only the cases that need him, with the facts in one place | Approval requests with a neutral case summary; approve or reject on one page |
 | Compliance and audit | Neha Joshi, Data Protection Officer | Breaches reported on time; a record of every decision and its basis | Compliance tickets filed in the moment; BigQuery log of every answer, clause, action and who confirmed it and how |
 
@@ -55,11 +55,32 @@ Measured from the API's usage metadata in our eval runs, at list prices (USD 1 =
 | Channel | Conversations measured | Avg input tokens | Avg output tokens | Avg cost (USD) | Avg cost (INR) | Source |
 |---|---|---|---|---|---|---|
 | Voice (Gemini Live, `gemini-3.8-live`), one action with read-back and confirm | 36 | about 14,300 text + 1,100 audio | about 700 text + 370 audio | 0.022 | about 1.84 | `eval/results/noise-live-20261205-154902.jsonl` via `eval/cost.py` |
+| Voice, policy questions and escalations (golden set, no action committed) | 30 | about 9,900 text + 370 audio | about 480 text + 320 audio | 0.015 | about 1.24 | `eval/results/golden-live-20261205-223804.jsonl` via `eval/cost.py` |
 | Voice, echo test (read-back played back into the mic; no commit) | 18 | about 14,100 text + 1,300 audio | about 780 text + 400 audio | 0.023 | about 1.93 | `eval/results/noise-live-echo-20261205-212559.jsonl` via `eval/cost.py` |
 
 The text channel (an ADK agent for Agent Engine and Gemini Enterprise) is not deployed yet, so it has no measured cost and none is claimed.
 
 List prices used for the calculation are in `docs/decisions.md` with the date they were checked.
+
+## Return on investment: the scale of the risk against the run cost
+
+An illustration, not a forecast. It sets what AskFirst costs to run (measured) against what the problems it addresses cost when they happen (published sources). We do not claim AskFirst prevents breaches or fraud by itself; it puts the policy, the missing fact and the right approver in front of the person at the moment they decide, and leaves a record.
+
+**What the risks cost (public sources):**
+
+| Risk | Published figure | Source |
+|---|---|---|
+| A data breach at an Indian organisation | Average cost INR 25.5 crore in 2026, up from INR 22 crore in 2025 | IBM Cost of a Data Breach Report 2026, [IBM India newsroom](https://in.newsroom.ibm.com/India-Records-its-Highest-Average-Cost-of-a-Data-Breach-2026) (3 Aug 2026) |
+| Failing to protect personal data, India | Penalty up to Rs 250 crore for failing to take reasonable security safeguards; up to Rs 200 crore for not notifying the Data Protection Board and affected people of a breach | Digital Personal Data Protection Act 2023 and Rules 2025, [PIB explainer](https://static.pib.gov.in/WriteReadData/specificdocs/documents/2025/nov/doc20251117695301.pdf) |
+| Occupational fraud, which includes purchasing and billing fraud | Organisations lose an estimated 5% of revenue a year | ACFE, [Occupational Fraud 2026: A Report to the Nations](https://www.acfe.com/rttn) |
+
+**What AskFirst costs to run (measured plus stated assumptions):**
+
+- Rs 1.84 per voice conversation, measured over 36 runs (`eval/results/noise-live-20261205-154902.jsonl`).
+- **Assumption**: a plant of 2,000 people asks 300 policy questions or actions a working day, 250 days a year. That is 75,000 conversations, about **Rs 1.4 lakh a year** in model cost, plus one warm Cloud Run instance at about USD 0.43 a day (about Rs 13,000 a year).
+- Total, about Rs 1.5 lakh a year: **under 0.1% of one average Indian data breach** (Rs 25.5 crore), and a small fraction of the procurement leakage a 5% fraud estimate implies for any manufacturer with revenue in the hundreds of crores.
+
+The KPIs above are how a pilot would test whether the risk actually goes down; the cost side is already measured.
 
 ## What it is not
 

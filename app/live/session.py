@@ -49,7 +49,10 @@ log = logging.getLogger(__name__)
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 EmitAudio = Callable[[bytes], Awaitable[None]]
 
-CLAUSE_IN_SPEECH = re.compile(r"\b(PRC|DSH|TRV)[\s\-.]*(\d+(?:\s*(?:\.|point)\s*\d+)?)", re.I)
+# "PRC 4.2", "PRC-4.2", "PRC 4 point 2", and "TRV 3 3" (how transcription sometimes writes 3.3)
+CLAUSE_IN_SPEECH = re.compile(
+    r"\b(PRC|DSH|TRV)[\s\-.]*(\d+(?:\s*(?:\.|point)\s*\d+|\s+\d{1,2}\b)?)", re.I
+)
 MIN_READ_BACK_CHARS = 20  # the model must have said something after proposing
 AGENT_AUDIO_BYTES_PER_SECOND = 24_000 * 2  # Gemini Live speaks 24 kHz, 16-bit mono PCM
 ECHO_TAIL_SECONDS = 0.7  # a speaker's echo and the room keep going a little after playback
@@ -89,7 +92,7 @@ def merge_fragment(buffer: str, text: str, finished: bool) -> str:
 def clause_ids_in(text: str) -> list[str]:
     out = []
     for prefix, num in CLAUSE_IN_SPEECH.findall(text or ""):
-        num = re.sub(r"\s*(?:\.|point)\s*", ".", num.strip())
+        num = re.sub(r"\s*(?:\.|point)\s*|\s+", ".", num.strip())
         out.append(f"{prefix.upper()}-{num}")
     return out
 
@@ -136,6 +139,8 @@ class LiveSession:
         self._user_started: float | None = None
         self._agent_said: deque[tuple[float, str]] = deque(maxlen=20)
         self._last_user: tuple[float, str] = (float("-inf"), "")
+        self._turn_open = False
+        self._last_event = 0.0
 
     # ------------------------------------------------------------------ tools for the model
 
@@ -217,7 +222,7 @@ class LiveSession:
         # Keep only the fields this action has; empty values are left out so validation can
         # name what is missing.
         fields = {k: v for k, v in given.items() if k in allowed and v not in ("", 0, None)}
-        fields = self.directory.complete_fields(action, fields)
+        fields = self.directory.complete_fields(action, fields, self.employee_id)
         out = self.toolbox.dispatch(
             self.ctx, "propose_action", {"action": action, "fields": fields}
         )
@@ -304,7 +309,20 @@ class LiveSession:
 
     # ------------------------------------------------------------------ from the model
 
+    def busy(self) -> bool:
+        """True while ending the session would cut something: an action waiting for the
+        user, the agent's audio still playing, a turn in flight, or events seconds ago."""
+        now = self.clock()
+        return (
+            self.gate.store.open_pending(self.session_id) is not None
+            or now < self.agent_audio_until + 1.0
+            or self._turn_open
+            or now - self._last_event < 2.0
+        )
+
     async def _on_event(self, event) -> None:
+        self._last_event = self.clock()
+        self._turn_open = not isinstance(event, TurnComplete | Usage)
         match event:
             case AgentAudio(data=data):
                 now = self.clock()

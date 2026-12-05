@@ -114,6 +114,7 @@ class ConfirmationGate:
         get_employee: EmployeeLookup = lambda _id: None,
         tier_rule: TierRule = default_tier_rule,
         known_names: Callable[[str], bool] = lambda _name: True,
+        escalation_note: Callable[[str, ActionKind, Any], str | None] = lambda *_a: None,
         ttl_seconds: float = 60.0,
         max_reasks: int = 1,
         clock: Callable[[], float] = time.time,
@@ -123,6 +124,7 @@ class ConfirmationGate:
         self.get_employee = get_employee
         self.tier_rule = tier_rule
         self.known_names = known_names
+        self.escalation_note = escalation_note
         self.ttl = ttl_seconds
         self.max_reasks = max_reasks
         self.clock = clock
@@ -233,10 +235,12 @@ class ConfirmationGate:
                 fields_hash=digest,
                 employee_id=employee_id,
             )
+            note = self.escalation_note(employee_id, action_kind, fields)
             return GateResult(
                 Outcome.NEEDS_APPROVER,
                 "This is above what the user can confirm. Nothing was stored. Explain why, and "
-                "offer to send it to the right approver with request_approval.",
+                "offer to send it to the right approver with request_approval."
+                + (f" {note}" if note else ""),
                 fields_hash=digest,
             )
 

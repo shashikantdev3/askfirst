@@ -162,6 +162,6 @@ def test_approval_request_gets_a_summary():
         )
     rows = client.get("/api/approvals", params={"approver_id": "E201"}).json()["approvals"]
     row = next(r for r in rows if r["reference"] == done["reference"])
-    assert "Asha Kulkarni" in row["summary"]
-    assert "2,50,000" in row["summary"]  # her exception ceiling
+    assert "Shashikant Dev" in row["summary"]
+    assert "2,50,000" in row["summary"]  # the exception ceiling
     assert row["summary_by"] == "template"

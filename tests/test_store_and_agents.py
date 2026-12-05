@@ -27,7 +27,7 @@ def test_seed_matches_employee_exception_counts():
 def test_docstore_seed_moves_counters():
     store = DocStore(MemoryDB())
     assert reset_and_seed(store) == 5
-    assert store.get_record("SE-0102")["employee_id"] == "E102"
+    assert store.get_record("SE-0102")["employee_id"] == "E101"
     assert store.db.get(store.c_counters, "SE") == {"value": 102}
 
 
@@ -68,6 +68,6 @@ def test_template_summary_flags_risk():
         d.vendor_exact("Zentrix Fasteners"),
     )
     text = asyncio.run(TemplateSummariser().summarise(case))
-    assert "Asha Kulkarni" in text and "forty thousand rupees" in text
+    assert "Shashikant Dev" in text and "forty thousand rupees" in text
     assert "high risk" in text
     assert "approve" not in text.lower().replace("approver", "")  # no recommendation

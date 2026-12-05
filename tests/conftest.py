@@ -6,7 +6,7 @@ from app.tools import SessionContext, ToolBox
 EMPLOYEES = {
     "E101": {
         "id": "E101",
-        "name": "Asha Kulkarni",
+        "name": "Shashikant Dev",
         "role": "manager",
         "approval_limit_inr": 200_000,
         "exception_ceiling_inr": 500_000,

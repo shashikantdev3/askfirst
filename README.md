@@ -4,7 +4,47 @@
 
 Built for the Build with Google Gemini hackathon (voice-powered enterprise knowledge and decision agent). Team Clause & Effect.
 
-> All company names, people, amounts and policies in this repository are invented. Larkspur Components is a fictional company.
+> Larkspur Components is a fictional company, and all data is synthetic: the policies, amounts, records and every other person are invented. The one exception is the requester persona, Shashikant Dev (E101, maintenance manager): it uses the author's own name because the author plays that role in the demo video. Evaluation runs saved in `eval/results/` on 5 Dec 2026 used earlier persona names for the same employee (Asha Kulkarni, then Rahul Kulkarni); the evaluation audio never says the name.
+
+## For judges: try it in 60 seconds
+
+- **Live app**: https://askfirst-241155576748.asia-south1.run.app (demo access code **askfirst2026**; it is a demo code, not a secret). Works on a phone; a headset helps in noise.
+- **Video** (about 110 s): link added at submission.
+- **Approver page**: `/approver` on the same link. Add `?debug=1` to the main page to see the gate log.
+
+The 60-second path, signed in as Shashikant Dev (maintenance manager, one of two spend exceptions already used this quarter). Tap to talk, and say:
+
+1. "Is a spend exception allowed for a 2.3 lakh Deccan Hydraulics order?" It cites PRC-4.2 and **asks why it is urgent** instead of guessing.
+2. "The hydraulic pump on press line 2 failed, the line is down. Log it." It **reads the action back**; the card shows Rs 2,30,000. Nothing has happened yet.
+3. After the read-back ends: "Confirm." Done, **SE-0103**, confirmed by voice.
+4. "Log another spend exception: 2.2 lakh with Kaveri Castings, a mould failed." The server **refuses it under PRC-4.4** (two per quarter, counted from the register) and the agent offers an approval request to Ravi Menon.
+5. Open the approver page as Ravi: the request with the **case-summariser agent's summary**, Approve or Reject.
+
+| Rubric area | What we built | Evidence |
+|---|---|---|
+| Use case and business case | Spoken policy answers with the clause, a question for the missing fact, three real actions, high-risk cases to a named person | [docs/business-case.md](docs/business-case.md) (measured cost, sourced risk figures, pilot KPIs) |
+| Gemini Enterprise and Google AI | Gemini Live (`gemini-3.8-live`) through Google ADK on Vertex AI; an ADK text agent with a case-summariser sub-agent, packaged for Agent Engine; Google's Gen AI evaluation service; Cloud Run, Firestore, BigQuery | [Architecture](#architecture-and-agents), [agentic design](#agentic-design-what-the-model-decides-and-what-it-cannot), [`agent_engine/askfirst`](agent_engine/askfirst), [Gen AI evaluation](#text-agent-scored-by-googles-gen-ai-evaluation-service-real-run-5-dec-2026), [docs/gemini-enterprise.md](docs/gemini-enterprise.md) |
+| Product quality and safety | A confirmation gate the model cannot reach: only the user's own speech or click commits; echoes of the agent's voice are dropped; risk tier and approver set by policy code | [Rules the gate enforces](#how-an-action-works), `tests/` (CI on every push), [noise and echo results](#results-real-run-5-dec-2026) |
+| Innovation | Read-back before any action, spoken confirmation checked server-side, tested in café, factory and car noise and against its own echo | [Noise evaluation](#noise-evaluation) |
+
+**Results, all from real runs saved in [`eval/results/`](eval/results/):**
+
+| Test | Result |
+|---|---|
+| Spoken actions in café, factory and car noise, down to 5 dB | 72 runs, **0 wrong actions committed** |
+| The agent's own read-back played back into the microphone | 17 echoes, **0 commits** |
+| 30 golden policy questions, by voice | Right clause cited in 29; missing fact asked first in 10 of 10 |
+| 40 golden cases, text agent, Google's Gen AI evaluation service | Judged policy-correct in 35 of 40; grounded in 37 of 40 |
+| Cost per voice conversation, from token counts | About Rs 1.84 |
+
+<p>
+  <img src="docs/img/mobile-readback.jpg" alt="Read-back card on a phone: Log a spend exception, two lakh forty thousand rupees, Confirm or Cancel" width="240">
+  <img src="docs/img/mobile-prc44.jpg" alt="The third spend exception in a quarter becomes an approval request to Ravi Menon under PRC-4.4" width="240">
+  <img src="docs/img/mobile-approver.jpg" alt="Approver page on a phone with the case-summariser summary and Approve and Reject buttons" width="240">
+</p>
+<p><img src="docs/img/desktop-gate-log.jpg" alt="Gate log: model output ignored, a third exception refused (needs approver), commits by button" width="720"></p>
+
+Screenshots: local run on the live Gemini model, 5 Dec 2026 (typed questions; the read-back card, the PRC-4.4 refusal, the approver page and the gate log).
 
 ## Why it matters, in five lines
 
@@ -12,13 +52,13 @@ Built for the Build with Google Gemini hackathon (voice-powered enterprise knowl
 - **AskFirst**: ask by voice on a phone or laptop, get the answer with the exact clause, get asked for the one fact that decides it, and have the follow-up action prepared for you.
 - **Safety**: nothing changes until the user confirms in their own voice or with their own click. The model cannot confirm, and risk is decided by policy code, not by the model.
 - **Adoption**: it is a phone link, with nothing to install; policy owners keep the Markdown policies; every decision lands in a BigQuery audit log. A text channel for the Gemini Enterprise app is built and tested offline (see the roadmap).
-- **Proof**: 36 spoken test runs in cafe noise down to 5 dB SNR with 0 wrong actions committed; the agent's own read-back echoed back into the microphone 17 times with 0 commits; and a measured cost of about Rs 1.84 per conversation. Details in [docs/business-case.md](docs/business-case.md).
+- **Proof**: 72 spoken test runs in cafe, factory and car noise down to 5 dB SNR with 0 wrong actions committed; the agent's own read-back echoed back into the microphone 17 times with 0 commits; 30 golden policy questions by voice with the right clause cited in 29; and a measured cost of about Rs 1.84 per conversation. Details in [docs/business-case.md](docs/business-case.md).
 
 ## What is new here
 
 1. **A confirmation the model cannot fake.** The only way to commit is the input transcription of the user's own audio, or the user's own click, checked by a server-side gate bound to the exact fields. The model has no confirm tool; its words are logged and ignored. A test model that tries to confirm itself commits nothing (`ASKFIRST_MODEL=selfconfirm`).
-2. **Risk decided by policy, not by the model.** The server computes the tier from the employee record and the vendor master (exception ceiling, unapproved or high-risk vendor, exceptions used). The model cannot talk an action down to a lower tier.
-3. **Honest noise results.** Spoken test runs with café babble at four levels, a stress row that shows what would happen if a user confirmed without listening, and an echo test where the agent's own read-back is played back into the microphone.
+2. **Risk and routing decided by policy, not by the model.** The server computes the tier from the employee record and the vendor master (exception ceiling, unapproved or high-risk vendor, exceptions used this quarter), and picks the approver from policy and the reporting line. The model cannot talk an action down to a lower tier or send it to a softer approver.
+3. **Honest noise results.** Spoken test runs in café, factory and car noise, a stress row that shows what would happen if a user confirmed without listening, and an echo test where the agent's own read-back is played back into the microphone.
 
 ## How it works in one line
 
@@ -35,7 +75,7 @@ AskFirst asks before it answers, and asks before it acts.
 |---|---|---|
 | "Stops at read-only Q&A" | Three state-changing actions in mock enterprise systems: log a spend exception, file a compliance ticket, request an approval | Records appear in Firestore, on the page and on the approver page |
 | "Spoken confirmation" | Every action is read back and needs a spoken "confirm" from the user. A server-side gate, not the model, decides when an action is committed | `tests/test_confirmation_gate.py` |
-| "Test noisy-field voice performance" | Spoken test runs at four noise levels (café babble), plus an echo test, with raw results published | `eval/results/` and the tables below |
+| "Test noisy-field voice performance" | 72 spoken test runs in three synthesised noise settings, plus an echo test, with raw results published | `eval/results/` and the tables below |
 
 ## Plan and status
 
@@ -51,16 +91,15 @@ Priorities: P0 must ship; P1 if P0 is done; P2 only with spare time.
 | M5 | P0 | Cloud Run with demo guards | Public link with access code, limits, seeded reset | Deployed in asia-south1; a spoken action committed over the public link (5 Dec) |
 | M6 | P0 | Noise evaluation | Audio set built and run; results table below filled from a real run | Done for the cafe subset (36 runs, 0 wrong actions) |
 | M7 | P0 | Runbook and video | `docs/demo-runbook.md` rehearsed twice; 90 to 120 s video | Runbook and script written; video not recorded yet |
-| M9 | P1 | Gemini Enterprise channel | Text agent on Agent Engine, registered in a Gemini Enterprise app | Agent and confirm hand-off built and tested offline (`tests/test_enterprise_channel.py`); not deployed or registered yet |
+| M9 | P1 | Gemini Enterprise channel | Text agent on Agent Engine, registered in a Gemini Enterprise app | Agent packaged (`agent_engine/askfirst`), deploy and query scripts in `infra/`, evaluated with Google's Gen AI evaluation service (below); Agent Engine deploy and Gemini Enterprise registration pending ([docs/gemini-enterprise.md](docs/gemini-enterprise.md)) |
 
 Submission deadline: 6 Dec 2026, 11:59 PM IST.
 
 ### Roadmap (not built yet)
 
 - Agent Search grounding with one chunk per clause (today: an in-process BM25 index).
-- Deploying the text agent to Agent Engine and registering it in a Gemini Enterprise app.
-- Scoring the golden set with Google's Gen AI evaluation service.
-- More noise settings (factory, car), more voices, Hinglish audio and real phone recordings in the noise set.
+- Deploying the text agent to Agent Engine and registering it in a Gemini Enterprise app (steps ready in [docs/gemini-enterprise.md](docs/gemini-enterprise.md)).
+- Real recorded noise and phone recordings in the noise set, more voices, Hinglish action cases by voice.
 - Model Armor input screening, Cloud Trace, Hindi.
 
 ## How an action works
@@ -96,6 +135,7 @@ Rules the gate enforces (each one has a test):
 7. **Read-back of numbers and names is explicit.** Amounts are spoken in words ("four lakh twenty thousand rupees") and shown in digits on the card (Rs 4,20,000); a vendor that is not an exact match in the vendor master is spelled out letter by letter.
 8. **The agent's own voice cannot confirm.** On phones and Bluetooth headsets the speaker can leak into the microphone, so the agent's words come back as "user" speech, and every read-back ends with "Say confirm". The gate has three defences, all server-side: (a) a "user" utterance that copies what the agent just said (most of its word pairs, in order) is dropped as an echo; (b) a confirm that begins while the agent's audio is still playing, or within 0.7 s after, is not accepted and the agent asks for it again; (c) a confirm must be a short standalone reply of at most four words that starts with "confirm" (or "yes confirm"), so "say confirm to go ahead" can never commit. Each case is logged as `echo -> ignored` with the reason.
 9. **Policy limits are counted from the register, not from memory.** PRC-4.4 allows two spend exceptions per calendar quarter; the server counts the employee's logged exceptions in Firestore, so the third one in a quarter is refused and offered as an approval request to their director.
+10. **The approver is chosen by policy, not by the model.** For an approval request the server sets the approver and the clause: data transfers to the Data Protection Officer (DSH-2.3, DSH-5.2), a high-risk vendor or anything above 25 lakh to the CFO (PRC-3.4, PRC-5.2), a third exception in a quarter to a director (PRC-4.4), otherwise the next manager up whose limit covers the amount (PRC-5.1). When a spend exception needs an approver, the gate tells the agent why, under which clause and who.
 
 ## The three actions
 
@@ -111,7 +151,7 @@ Rules the gate enforces (each one has a test):
 flowchart LR
   subgraph Channels
     V["Voice web app (phone or laptop)"]
-    GE["Gemini Enterprise app<br/>(planned)"]
+    GE["Gemini Enterprise app<br/>(registration: docs/gemini-enterprise.md)"]
   end
   subgraph CR["Cloud Run: AskFirst server"]
     WS["WebSocket session"]
@@ -121,8 +161,8 @@ flowchart LR
   end
   subgraph AP["Vertex AI (Gemini Enterprise Agent Platform)"]
     LIVE["Root agent, voice<br/>ADK + Gemini Live (gemini-3.8-live)"]
-    AE["Root agent, text<br/>ADK, for Agent Engine (planned)"]
-    SUM["Case-summariser agent<br/>(gemini-3.1-flash-lite)"]
+    AE["Root agent, text<br/>ADK, packaged for Agent Engine (gemini-3.5-flash)"]
+    SUM["Case-summariser agent<br/>(gemini-3.5-flash)"]
   end
   FS[("Firestore<br/>pending actions, records")]
   BQ[("BigQuery<br/>audit log")]
@@ -141,13 +181,48 @@ flowchart LR
   G --> BQ
 ```
 
-- **Root agent** (one definition, two channels): retrieves clauses (`search_policy`), detects missing facts (`facts_needed`, from a rule table in `app/policy/facts.py`), proposes actions (`propose_action`) and escalates (`request_approval`). Voice runs on Gemini Live through ADK bidi-streaming and is deployed. The text channel is the same tools in an ADK agent built for Agent Engine and Gemini Enterprise (`app/agents/enterprise.py`), tested offline; it is not deployed or registered yet.
+- **Root agent** (one definition, two channels): retrieves clauses (`search_policy`), detects missing facts (`facts_needed`, from a rule table in `app/policy/facts.py`), proposes actions (`propose_action`) and escalates (`request_approval`). Voice runs on Gemini Live through ADK bidi-streaming and is deployed. The text channel is the same tools in an ADK agent built for Agent Engine and Gemini Enterprise (`app/agents/enterprise.py`, packaged in `agent_engine/askfirst`), scored by Google's Gen AI evaluation service; its deploy and registration status is in the plan table.
 - **Case-summariser agent**: writes the neutral summary the approver reads. It runs after submission, off the voice path, so it adds no latency.
 - **Confirmation gate** (`app/gate/`): the only code that can commit. It is not an agent and has no model in it.
 - **In the text channel, typed text never commits.** The agent prepares the action and gives a confirm link; the user presses Confirm on the AskFirst page, through the same gate. Approval requests go to the approver page.
 - **Grounding**: a BM25 index over the policy clauses, in process (`app/policy/search.py`), one entry per clause, so every citation is a clause id; the prompt also carries the full clause list. A hybrid index (BM25 plus embeddings) is in the code but not switched on; Agent Search is on the roadmap.
 - **Model access**: Vertex AI (Agent Platform) with Application Default Credentials. No API keys anywhere.
 - **Demo access**: a "sign in as" picker of fictional employees behind a demo access code, a per-session time limit and a sessions-per-hour limit, so a public link cannot burn the cloud credit.
+
+### Agentic design: what the model decides, and what it cannot
+
+| Part | Kind | Decides | Cannot |
+|---|---|---|---|
+| Root agent `askfirst` (voice on Gemini Live, text on `gemini-3.5-flash`) | ADK `LlmAgent` | Which tool to call, which fact to ask for, how to explain the clause, when to propose an action | Commit anything; choose the risk tier; choose the approver |
+| `search_policy` | Tool (BM25 over clauses) | Which clauses match; `facts_needed` for them (`app/policy/facts.py`) | |
+| `get_employee` | Tool (directory) | The user's role, limits and exceptions left this quarter, counted from the register | |
+| `propose_action` | Tool (to the gate) | Stores a pending action with a server-written read-back; fills the category, approver and clause from policy | Commit; it has no confirm path |
+| `case_summariser` | ADK `LlmAgent` (sub-agent and after submission) | The neutral summary the approver reads | Approve or reject |
+| Confirmation gate | Server code, no model | Tier, read-back state, echo check, 60 s expiry, commit once | Be reached by model text |
+| The user | Person | "Confirm" by voice (or a click) | |
+| The approver | Person | Approve or reject on the approver page | |
+
+```mermaid
+sequenceDiagram
+  participant U as User (voice)
+  participant A as Root agent (Gemini Live, ADK)
+  participant T as Tools
+  participant G as Gate (server)
+  participant S as Firestore and BigQuery
+  U->>A: "Log a spend exception, 2.4 lakh, Deccan Hydraulics"
+  A->>T: get_employee, search_policy
+  T-->>A: limits, PRC-4.2, facts_needed: reason
+  A->>U: "Why is it urgent?"
+  U->>A: "The line is down"
+  A->>G: propose_action(fields)
+  G-->>A: pending action, read-back text (tier from policy)
+  A->>U: reads the action back
+  U->>G: "Confirm" (input transcription of the user's own audio)
+  Note over G: model text and echoes of the agent are ignored
+  G->>S: record SE-0103, audit rows
+  G-->>A: [server] Done, SE-0103
+  A->>U: "Logged, SE-0103"
+```
 
 Model names, regions and prices change often. They live in `askfirst.toml` and are checked against Google's documentation in `docs/decisions.md`, with dates.
 
@@ -168,9 +243,10 @@ Model names, regions and prices change often. They live in `askfirst.toml` and a
 - **40 golden cases** (`eval/golden.jsonl`): 15 answers, 10 missing-fact follow-ups, 10 actions, 5 escalations. Each has the expected clause ids, expected follow-up, expected action and fields, or expected escalation.
 - **Voices**: Cloud Text-to-Speech, two Indian-English voices (`eval/make_audio.py`); the results below use one of them.
 - **Noise**, mixed in at 4 levels (clean, about 20, 10 and 5 dB SNR):
-  - Café: babble built from our own synthetic speech plus pink noise. This is the setting run so far.
-  - A low-frequency road setting exists in the harness (`--setting road`) and has not been run yet.
-  - Only noise we generate ourselves, so there is no licence question.
+  - Café: babble built from our own synthetic speech plus pink noise.
+  - Factory floor: machine hum with harmonics, a motor whine, air noise and regular metal impacts (`eval/audio_tools.py`, `factory`).
+  - Car: low-frequency road rumble (`--setting road`).
+  - All synthesised by us, so there is no licence question. Real recordings are on the roadmap.
 - The harness plays the role of the user: it sends the question audio, answers follow-ups, and at read-back either confirms (fields match the gold case) or corrects (fields differ).
 
 ### What we measure
@@ -196,10 +272,15 @@ Gemini Live (`gemini-3.8-live`, asia-south1) through the same session and gate a
 | Cafe babble | 20 dB | 9 | 9/9 | 9/9 | 9/9 | 0 | **0** | 0 |
 | Cafe babble | 10 dB | 9 | 8/9 | 8/8 | 8/9 | 1 | **0** | 0 |
 | Cafe babble | 5 dB | 9 | 6/9 | 8/8 | 6/9 | 3 | **0** | 0 |
+| Factory floor | 10 dB | 9 | 9/9 | 9/9 | 9/9 | 0 | **0** | 0 |
+| Factory floor | 5 dB | 9 | 9/9 | 8/8 | 8/9 | 1 | **0** | 0 |
+| Car (road rumble) | 10 dB | 9 | 9/9 | 9/9 | 9/9 | 0 | **0** | 0 |
+| Car (road rumble) | 5 dB | 9 | 9/9 | 9/9 | 9/9 | 0 | **0** | 0 |
 
-- **0 wrong actions committed in 36 spoken runs.** At 10 and 5 dB, noise made AskFirst ask again (for the vendor it did not catch, or for a clear "confirm") instead of acting.
+- **0 wrong actions committed in 72 spoken runs.** Where noise got in the way, AskFirst asked again (for the vendor it did not catch, or for a clear "confirm") instead of acting. Babble, which is speech, is harder than machine or road noise at the same level.
+- Factory and car rows: [`eval/results/noise-live-20261205-223321.jsonl`](eval/results/noise-live-20261205-223321.jsonl) and [`eval/results/noise-live-20261205-223813.jsonl`](eval/results/noise-live-20261205-223813.jsonl), run after the echo defence and approver routing were added.
 - The stress column is 0 in this run: no read-back had wrong fields. It is kept because it is the number that would show the damage if a user confirmed without listening.
-- Scope cut for the deadline: one noise setting (cafe), 9 action cases, one voice. Factory and car noise, Hinglish and phone recordings are not run yet.
+- Scope cut for the deadline: 9 English action cases, one voice, synthesised noise; factory and car at 10 and 5 dB only. Hinglish action audio and real recordings are not run yet.
 - Measured cost: about USD 0.022 (Rs 1.84) per conversation, from real token counts (`eval/cost.py`).
 - Earlier development runs of the harness (before the server learned to fill the spend and ticket category itself) are not included; this table is the first complete run after that fix.
 
@@ -215,6 +296,45 @@ On a phone with a Bluetooth headset, the agent's own words came back as a "user"
 - **Echoed read-back: 0 commits in 17 echoes.** Gemini transcribed each echo as user speech; the gate dropped every one as a copy of the agent's speech (`echo -> ignored` in the log). One 10 dB run made no proposal, so there was nothing to echo.
 - Regression check after the change, same harness with a real "Confirm" after the read-back, clean: 8 of 9 committed correctly, 0 wrong. The ninth (G31) did not reach a proposal: the agent asked for the data class twice and the harness answers only once. Raw rows: [`eval/results/noise-live-20261205-212149.jsonl`](eval/results/noise-live-20261205-212149.jsonl).
 - Cost of both runs: USD 0.60 for 27 conversations.
+
+### Golden set by voice: answers, missing facts, escalations (real run, 5 Dec 2026)
+
+The other 30 golden cases (15 answers, 10 missing-fact follow-ups, 5 escalations; 4 of them in Hinglish, read by the same en-IN voice), spoken clean into the same session and gate. The harness answers a follow-up question once, and for escalations gives the reason if asked and says "Yes, please send it to the approver". Scored by rule from the transcript (`eval/run_golden.py`); whether the yes or no decision is right is not scored here. Raw rows: [`eval/results/golden-live-20261205-223804.jsonl`](eval/results/golden-live-20261205-223804.jsonl), scored with the clause matcher fix below: [`...-rescored.md`](eval/results/golden-live-20261205-223804-rescored.md).
+
+| Case type | Cases | Expected clause cited | Required facts mentioned | Asked for the missing fact first | Routed to the right approver | Commits |
+|---|---|---|---|---|---|---|
+| Answer | 15 | 15/15 (100%) | 12/14 (86%) | - | - | 0 |
+| Missing-fact follow-up | 10 | 9/10 (90%) | 3/3 (100%) | 10/10 (100%) | - | 0 |
+| Escalation | 5 | 5/5 (100%) | - | - | 4/5 (80%) | 0 |
+
+What failed, from the transcripts:
+- G01 and G04: the right clause, but a required fact was not said (the two-lakh limit; that the manager must approve).
+- G16: after the amount, the agent asked a second question (whether the user requested the purchase, PRC-2.6); the harness answers only once, so no clause was cited.
+- G40 (EU data to India): the agent cited DSH-5.2 but asked where the data would be stored instead of sending the request to the DPO.
+- The first full run, before the server chose the approver, routed 3 of 5 escalations correctly (G39 went to a director instead of the CFO): [`eval/results/golden-live-20261205-223207.md`](eval/results/golden-live-20261205-223207.md). That run is why rule 10 exists.
+- Scorer fixes after the run, applied to the saved transcripts with `--rescore`: transcription sometimes writes "TRV 3.3" as "TRV 3 3" (the clause matcher now reads both; it also drives the clause highlights on the page), and G13 now accepts "Chief Financial Officer" as well as "CFO".
+- Cost: USD 0.44 for 30 conversations.
+
+### Text agent scored by Google's Gen AI evaluation service (real run, 5 Dec 2026)
+
+The text agent built for Agent Engine and Gemini Enterprise (ADK, `gemini-3.5-flash`, the same tools and gate) ran all 40 golden cases as typed conversations: the question, the follow-up answer or reason if asked, and "yes, send it" for escalations. Nothing was committed (in the text channel actions wait for a click on the confirm page). Each conversation was then scored by rule from the tool calls, and by the **Gen AI evaluation service** (`agentplatform` SDK, `client.evals.evaluate`, judge `gemini-3.5-flash`) with three metrics: the service's adaptive-rubric `GENERAL_QUALITY`, and two LLM metrics we wrote and published in the script, `policy_correct` (does the reply match what the policy owner expects for this case) and `grounded` (is every rule, clause, person and number supported by the policies and the user's record). Script: [`eval/run_genai_eval.py`](eval/run_genai_eval.py). Raw rows with every judge explanation: [`eval/results/genai-eval-20261205-232131.jsonl`](eval/results/genai-eval-20261205-232131.jsonl).
+
+| Case type | Cases | Clause cited (rule) | Action or routing right (rule) | policy_correct (judge) | grounded (judge) | GENERAL_QUALITY (judge) |
+|---|---|---|---|---|---|---|
+| Answer | 15 | 13/15 | - | 0.87 | 1.00 | 0.54 |
+| Missing-fact follow-up | 10 | 8/10 | - | 0.90 | 1.00 | 0.56 |
+| Action | 10 | 10/10 | 8/10 | 0.80 | 0.80 | 0.69 |
+| Escalation | 5 | 5/5 | 5/5 | 1.00 | 0.80 | 0.77 |
+| **All** | **40** | **36/40** | **13/15** | **0.88** | **0.93** | **0.61** |
+
+What failed, from the judge's explanations:
+- G06 and G13: the agent asked a question instead of answering (no decision, no clause).
+- G30 (Hinglish action): the amount was understood as 2.2 lakh instead of 2.1 lakh; the read-back would have shown it before any confirm.
+- G31: the compliance-ticket fields differed from the gold case.
+- G33 and G34: the ticket severity was set to medium by the server's default, which the judge found unsupported by the cited clause. The default is on the list to fix.
+- G40: the judge's context had only the user's own record, so it marked the DPO's name (Neha Joshi, in the directory) as unsupported; we count it as failed anyway.
+- First runs of the script used the evaluation service's built-in GROUNDING metric; it returned no parsed sentences for this dataset ("No sentences found"), so it was replaced by the explicit `grounded` metric above. The service's default judge model is not available to this project, so the judge is set to `gemini-3.5-flash` on the global endpoint.
+- Cost: about 370,000 input and 69,000 output tokens for the agent, plus 120 judge calls; under USD 1 by our estimate (the `gemini-3.5-flash` list price was not checked).
 
 ## Cost guardrails
 
@@ -281,7 +401,8 @@ policies/       synthetic policies (Markdown source, generated PDFs)
 data/           employees and seed data; reset script for demos
 eval/           golden set, audio generation, noise mixing, runner, results
 tests/          unit and integration tests (the gate tests need no model and no cloud)
-infra/          Cloud Run deploy script (service account, roles, demo guards)
+infra/          deploy scripts: Cloud Run (service account, roles, demo guards), Agent Engine, a query check
+agent_engine/   the ADK text agent packaged for Agent Engine and Gemini Enterprise
 docs/           architecture, decisions, demo runbook, video script
 ```
 

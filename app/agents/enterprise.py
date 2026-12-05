@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from app.agents.summariser import vertex_kwargs
 from app.config import load_settings
 from app.gate.gate import ConfirmationGate
 from app.gate.store import MemoryAudit
@@ -95,6 +96,7 @@ class EnterpriseTools:
             get_employee=self.directory.employee,
             tier_rule=self.directory.tier_rule,
             known_names=self.directory.is_known_vendor,
+            escalation_note=self.directory.escalation_note,
             ttl_seconds=float(os.environ.get("ASKFIRST_TEXT_PENDING_TTL", "600")),
         )
         self.index = index or LexicalIndex()
@@ -169,7 +171,7 @@ class EnterpriseTools:
         except ValueError:
             allowed = set()
         fields = {k: v for k, v in given.items() if k in allowed and v not in ("", 0, None)}
-        fields = self.directory.complete_fields(action, fields)
+        fields = self.directory.complete_fields(action, fields, self.employee_id)
         result = self.gate.propose(self._session(tool_context), self.employee_id, action, fields)
         out = {
             "status": str(result.outcome),
@@ -188,11 +190,16 @@ class EnterpriseTools:
 
 def build_root_agent(tools: EnterpriseTools | None = None, model: str | None = None):
     from google.adk.agents import LlmAgent
+    from google.adk.models import Gemini
     from google.adk.tools.agent_tool import AgentTool
 
     tools = tools or EnterpriseTools()
     settings = load_settings()
-    text_model = model or settings.text_model
+    # The text model on its own endpoint (global): it is not served in every region where the
+    # agent itself runs.
+    text_model = Gemini(
+        model=model or settings.text_model, client_kwargs=vertex_kwargs(settings.text_location)
+    )
     summariser = LlmAgent(
         name="case_summariser",
         model=text_model,

@@ -44,6 +44,6 @@ gcloud run deploy $Service `
   --session-affinity `
   --min-instances $MinInstances `
   --max-instances $MaxInstances `
-  --set-env-vars "GOOGLE_CLOUD_PROJECT=$Project,ASKFIRST_PROJECT=$Project,ASKFIRST_DEMO_CODE=$code,ASKFIRST_MAX_SESSIONS_PER_HOUR=30,ASKFIRST_SESSION_LIMIT=420"
+  --set-env-vars "GOOGLE_CLOUD_PROJECT=$Project,ASKFIRST_PROJECT=$Project,ASKFIRST_DEMO_CODE=$code,ASKFIRST_MAX_SESSIONS_PER_HOUR=30,ASKFIRST_SESSION_LIMIT=600"
 
 gcloud run services describe $Service --project $Project --region $Region --format "value(status.url)"

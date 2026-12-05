@@ -38,6 +38,7 @@ async def main() -> int:
         get_employee=d.employee,
         tier_rule=d.tier_rule,
         known_names=d.is_known_vendor,
+        escalation_note=d.escalation_note,
     )
     events, audio = [], []
     t0 = time.monotonic()

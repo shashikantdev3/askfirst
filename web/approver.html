@@ -18,7 +18,7 @@
   </header>
   <div class="wrap">
     <section class="card">
-      <div class="row" style="flex-wrap: wrap; align-items: end; gap: 1rem;">
+      <div class="row settings">
         <label>Signed in as approver <select id="approver"></select></label>
         <label id="code-row" hidden>Demo access code <input id="code" type="password" autocomplete="off"></label>
         <button id="load" class="ghost">Refresh</button>
@@ -55,6 +55,7 @@ async function load() {
   const tbody = $("rows");
   if (!r.ok) { $("msg").textContent = "Access code needed."; return; }
   const { approvals } = await r.json();
+  if ($("msg").textContent === "Access code needed.") $("msg").textContent = "";
   const key = $("approver").value + JSON.stringify(approvals.map((a) => [a.reference, a.status, a.summary]));
   if (key === lastKey) return;  // redraw only on change, so buttons stay put while clicked
   lastKey = key;
@@ -71,8 +72,10 @@ async function load() {
       `${f.subject}${f.amount_inr ? `, Rs ${inr(f.amount_inr)}` : ""}. ${f.summary} (clause ${f.clause_id})`,
       a.requester_name,
     ];
+    const labels = ["Reference", "Request", "From"];
     cells.forEach((c, i) => {
-      const td = document.createElement("td"); td.textContent = c;
+      const td = document.createElement("td"); td.textContent = c; td.dataset.label = labels[i];
+      if (i === 0) td.className = "ref";
       if (i === 1 && a.summary) {
         const p = document.createElement("p"); p.className = "case-summary";
         p.textContent = a.summary;
@@ -82,9 +85,9 @@ async function load() {
       }
       tr.append(td);
     });
-    const st = document.createElement("td"); const span = document.createElement("span");
+    const st = document.createElement("td"); st.className = "st"; const span = document.createElement("span");
     span.className = `status ${a.status}`; span.textContent = a.status.replace(/_/g, " "); st.append(span); tr.append(st);
-    const act = document.createElement("td");
+    const act = document.createElement("td"); act.className = "act";
     if (a.status === "awaiting_approver") {
       for (const [label, approve, cls] of [["Approve", true, "primary"], ["Reject", false, "ghost"]]) {
         const b = document.createElement("button"); b.className = `${cls} small`; b.textContent = label;

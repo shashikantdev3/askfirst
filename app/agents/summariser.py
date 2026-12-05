@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Any, Protocol
 
 from app.gate.numbers import format_inr, rupees_in_words
@@ -58,6 +59,18 @@ def build_case(
     }
 
 
+def vertex_kwargs(location: str) -> dict[str, Any]:
+    """Client settings for a text model on Vertex AI in its own region, whatever the process
+    environment says (the voice server, Agent Engine and the eval scripts all differ)."""
+    from app.config import load_settings
+
+    out: dict[str, Any] = {"vertexai": True, "location": location}
+    project = load_settings().project or os.environ.get("GOOGLE_CLOUD_PROJECT")
+    if project:
+        out["project"] = project
+    return out
+
+
 class TemplateSummariser:
     name = "template"
 
@@ -100,7 +113,7 @@ class GeminiSummariser:
         from google.adk.sessions import InMemorySessionService
 
         # Its own region: the text models are not served in every region the Live model is.
-        llm = Gemini(model=model, client_kwargs={"location": location}) if location else model
+        llm = Gemini(model=model, client_kwargs=vertex_kwargs(location)) if location else model
         self.agent = LlmAgent(
             name="case_summariser",
             model=llm,

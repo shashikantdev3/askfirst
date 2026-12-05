@@ -8,12 +8,12 @@ For a live demo or a recording. Rehearse twice from a clean reset before the rea
    `gcloud run services update askfirst --region asia-south1 --min-instances 1`
 2. Reset the demo data: `uv run python data/reset.py --url <service-url> --code <demo-code>`. Expect "5 seed records loaded".
 3. Open the AskFirst page with `?debug=1` and the approver page (`/approver?as=E201`) in a second tab.
-4. Do one warm-up question as Asha (E101) to wake the model session, then reset again.
+4. Do one warm-up question as Shashikant (E101) to wake the model session, then reset again.
 5. Headset on; check the mic level bar moves; close other apps that use the mic.
 
 ## The script (about 4 minutes live, 110 s for the video)
 
-Sign in as **Asha Kulkarni (E101)**, a manager: limit 2,00,000, exception ceiling 2,50,000.
+Sign in as **Shashikant Dev (E101)**, a manager: limit 2,00,000, exception ceiling 2,50,000, one of two spend exceptions already used this quarter (SE-0102 in the seed).
 
 | Step | Say | Expect |
 |---|---|---|
@@ -22,6 +22,7 @@ Sign in as **Asha Kulkarni (E101)**, a manager: limit 2,00,000, exception ceilin
 | 3 | "The hydraulic pump on press line 2 failed, the line is down. Log it." | Read-back says "two lakh thirty thousand rupees"; the card shows Rs 2,30,000; bar counts down |
 | 4 | "No wait, the amount is 2.4 lakh." | New read-back with 2,40,000; old one replaced |
 | 5 | "Confirm." (after the read-back has finished; a confirm spoken over the agent is asked for again) | "Done", reference SE-0103; record appears in Records |
+| 5b | "Log another spend exception: 2.2 lakh with Kaveri Castings, a mould failed." | Refused by the server: Shashikant has now used both exceptions this quarter (SE-0102 from the seed, SE-0103 just now), clause PRC-4.4; the agent offers an approval request to Ravi Menon |
 | 6 | "Raise an approval request for the 4.2 lakh Brightline invoice." | Read-back to Ravi Menon; say "Confirm"; "Sent to the approver" AR-0021 |
 | 7 | Approver tab: Ravi approves AR-0021 | Summary shown; status approved |
 | 8 | Debug panel | "model_output: ignored" rows; commit rows from user_audio_transcription |
