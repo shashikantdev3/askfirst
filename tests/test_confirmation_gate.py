@@ -411,3 +411,11 @@ def test_utterances_before_read_back_change_nothing(gate, store):
 def test_approval_read_back_names_the_approver(gate):
     a = gate.propose("S1", "E101", "request_approval", APPROVAL)
     assert "Ravi Menon, director" in a.read_back or "Ravi Menon" in a.read_back
+
+
+def test_spoken_read_back_says_amount_once(gate):
+    from app.gate.actions import spoken
+
+    text = gate.propose("S1", "E101", "log_spend_exception", SPEND).read_back
+    assert "4,20,000" in text  # screen
+    assert "4,20,000" not in spoken(text) and "four lakh twenty thousand rupees" in spoken(text)

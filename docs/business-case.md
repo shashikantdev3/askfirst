@@ -50,11 +50,11 @@ Mid-size manufacturers run on approval limits, vendor rules, data-sharing rules 
 
 ## Cost per conversation (measured)
 
-To be filled from `eval/` runs with real token counts from the API's usage metadata. Not estimated here on purpose.
+Measured from the API's usage metadata in our eval runs, at list prices (USD 1 = Rs 85, an assumption for display). Thinking tokens are counted at the text-output rate.
 
 | Channel | Conversations measured | Avg input tokens | Avg output tokens | Avg cost (USD) | Avg cost (INR) | Source |
 |---|---|---|---|---|---|---|
-| Voice (Gemini Live, `gemini-3.8-live`) | not yet run | | | | | `eval/results/` |
+| Voice (Gemini Live, `gemini-3.8-live`), one action with read-back and confirm | 36 | about 14,300 text + 1,100 audio | about 700 text + 370 audio | 0.022 | about 1.84 | `eval/results/noise-live-20261205-154902.jsonl` via `eval/cost.py` |
 | Text (Agent Engine, `gemini-3.1-flash-lite`) | not yet run | | | | | `eval/results/` |
 
 List prices used for the calculation are in `docs/decisions.md` with the date they were checked.

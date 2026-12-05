@@ -49,7 +49,16 @@ class LinkError:
     fatal: bool = False
 
 
-LinkEvent = UserTranscript | AgentTranscript | AgentAudio | TurnComplete | Interrupted | LinkError
+@dataclass(frozen=True)
+class Usage:
+    """Token usage reported by the model (raw, as sent), for measured cost per conversation."""
+
+    data: dict
+
+
+LinkEvent = (
+    UserTranscript | AgentTranscript | AgentAudio | TurnComplete | Interrupted | LinkError | Usage
+)
 
 
 @dataclass

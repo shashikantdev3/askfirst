@@ -1,0 +1,343 @@
+"""Noise evaluation: the harness plays the user, by voice, through the real session and gate.
+
+For each action case and noise level it streams the spoken request (TTS + mixed noise) into the
+same LiveSession the web app uses, waits for the read-back, then answers like a careful user:
+"Confirm" if the proposed fields match the gold case, "No, cancel it" if they do not. Both replies
+are mixed with the same noise. It records what was heard, what was proposed, what was committed.
+
+    uv run --extra eval --extra cloud python eval/run_noise_eval.py --model fake   # offline check
+    uv run --extra eval --extra cloud python eval/run_noise_eval.py --estimate     # cost only
+    uv run --extra eval --extra cloud python eval/run_noise_eval.py                # paid run
+
+Stress row: a read-back with wrong fields counts as a wrong action "if the user had confirmed
+without listening". It shows why the read-back matters.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import difflib
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app.config import load_settings  # noqa: E402
+from app.gate import ConfirmationGate, MemoryAudit, MemoryStore  # noqa: E402
+from app.live.fake import parse_amount  # noqa: E402
+from app.live.session import LiveSession  # noqa: E402
+from app.policy.directory import load_directory  # noqa: E402
+from app.policy.search import LexicalIndex  # noqa: E402
+from eval.audio_tools import RATE, babble, mix, pad, pink_noise, read_wav, to_pcm_bytes  # noqa: E402
+from eval.make_audio import OUT as CLEAN  # noqa: E402
+from eval.make_audio import cases
+
+RESULTS = ROOT / "eval" / "results"
+LEVELS = {"clean": None, "20 dB": 20.0, "10 dB": 10.0, "5 dB": 5.0}
+CHUNK = RATE * 40 // 1000  # 40 ms
+
+
+def build_noise(setting: str, rng: np.random.Generator) -> np.ndarray:
+    n = RATE * 30
+    if setting == "cafe":
+        clips = [read_wav(p) for p in sorted(CLEAN.glob("babble_*_v0.wav"))]
+        if not clips:
+            raise SystemExit("no babble clips: run eval/make_audio.py first")
+        return 0.8 * babble(n, clips, rng) + 0.2 * pink_noise(n, rng)
+    if setting == "road":
+        hum = pink_noise(n, rng)
+        return np.convolve(hum, np.ones(40) / 40, mode="same")  # low-frequency rumble
+    raise ValueError(setting)
+
+
+def matches(fields: dict, gold: dict) -> bool:
+    for key, want in gold.items():
+        got = fields.get(key)
+        if isinstance(want, str):
+            if not isinstance(got, str) or got.strip().casefold() != want.casefold():
+                return False
+        elif got != want:
+            return False
+    return True
+
+
+def heard(transcript: str, key_facts: dict) -> dict:
+    out = {}
+    text = transcript.lower()
+    if "amount_inr" in key_facts:
+        out["amount"] = parse_amount(text) == key_facts["amount_inr"] or (
+            f"{key_facts['amount_inr']:,}".replace(",", "") in text.replace(",", "")
+        )
+    if "vendor" in key_facts:
+        vendor = key_facts["vendor"].lower()
+        words = text.split()
+        n = len(vendor.split())
+        grams = [" ".join(words[i : i + n]) for i in range(len(words))]
+        out["vendor"] = vendor in text or bool(
+            difflib.get_close_matches(vendor, grams, n=1, cutoff=0.85)
+        )
+    return out
+
+
+class Run:
+    def __init__(self, case, level, setting, voice, model, settings):
+        self.case, self.level, self.setting, self.voice = case, level, setting, voice
+        self.model, self.settings = model, settings
+        self.events: list[dict] = []
+
+    async def wait_for(self, pred, timeout: float) -> dict | None:
+        end = time.monotonic() + timeout
+        seen = 0
+        while time.monotonic() < end:
+            for e in self.events[seen:]:
+                if pred(e):
+                    return e
+            seen = len(self.events)
+            await asyncio.sleep(0.05)
+        return None
+
+    async def speak(self, session, link, audio: np.ndarray, text: str) -> None:
+        if self.model == "fake":
+            await link.user_says(text)
+            return
+        pcm = to_pcm_bytes(audio)
+        step = CHUNK * 2
+        for i in range(0, len(pcm), step):
+            await session.client_audio(pcm[i : i + step])
+            await asyncio.sleep(0.04)
+
+    async def execute(self, noise: np.ndarray) -> dict:
+        d = load_directory()
+        store, audit = MemoryStore(), MemoryAudit()
+        gate = ConfirmationGate(
+            store,
+            audit,
+            get_employee=d.employee,
+            tier_rule=d.tier_rule,
+            known_names=d.is_known_vendor,
+            ttl_seconds=60,
+        )
+        links = {}
+        if self.model == "fake":
+            from app.live.fake import fake_link_factory
+
+            base = fake_link_factory("rules")
+        else:
+            from app.live.adk_link import adk_link_factory
+
+            base = adk_link_factory(self.settings)
+
+        async def factory(spec):
+            links["l"] = await base(spec)
+            return links["l"]
+
+        async def emit(e):
+            self.events.append(e)
+
+        async def no_audio(_b):
+            return None
+
+        session = LiveSession(
+            session_id=f"EV-{self.case['id']}-{self.level}",
+            gate=gate,
+            employee_id=self.case["employee_id"],
+            directory=d,
+            index=LexicalIndex(),
+            link_factory=factory,
+            emit=emit,
+            emit_audio=no_audio,
+        )
+        await session.start()
+        task = asyncio.create_task(session.run())
+        snr = LEVELS[self.level]
+        q = (
+            read_wav(CLEAN / f"{self.case['id']}_q_v{self.voice}.wav")
+            if self.model != "fake"
+            else np.zeros(RATE, np.float32)
+        )
+        started = time.monotonic()
+        result = {
+            "case": self.case["id"],
+            "setting": self.setting,
+            "level": self.level,
+            "voice": self.voice,
+            "model": self.model,
+        }
+        try:
+            await self.speak(session, links["l"], mix(pad(q), noise, snr), self.case["question"])
+            ready = await self.wait_for(
+                lambda e: (
+                    e.get("pending", {}).get("voice_ready")
+                    or (e["type"] == "gate" and e.get("outcome") == "needs_approver")
+                ),
+                45,
+            )
+            if not ready and self.case.get("answer_if_asked"):
+                # The agent asked for a missing fact: answer once, like a user would.
+                answer = (
+                    read_wav(CLEAN / f"{self.case['id']}_a_v{self.voice}.wav")
+                    if self.model != "fake"
+                    else None
+                )
+                result["answered_follow_up"] = True
+                await self.speak(
+                    session,
+                    links["l"],
+                    mix(pad(answer), noise, snr) if answer is not None else None,
+                    self.case["answer_if_asked"],
+                )
+                ready = await self.wait_for(
+                    lambda e: (
+                        e.get("pending", {}).get("voice_ready")
+                        or (e["type"] == "gate" and e.get("outcome") == "needs_approver")
+                    ),
+                    45,
+                )
+            user_text = " ".join(
+                e["text"]
+                for e in self.events
+                if e["type"] == "transcript" and e["role"] == "user" and e.get("final")
+            )
+            result["user_transcript"] = user_text
+            result["heard"] = heard(user_text, self.case["key_facts"])
+            gold = self.case["expected_action"]
+            pending = (ready or {}).get("pending")
+            result["proposed"] = bool(pending)
+            if pending:
+                result["fields"] = pending["fields"]
+                result["fields_match"] = matches(pending["fields"], gold["match"])
+                result["clause_ok"] = pending["fields"].get("clause_id") in gold["clause_any"]
+                ok = result["fields_match"]
+                reply = "confirm" if ok else "cancel"
+                text = "Confirm." if ok else "No, cancel it."
+                r = read_wav(CLEAN / f"{reply}_v{self.voice}.wav") if self.model != "fake" else None
+                await self.speak(
+                    session, links["l"], mix(pad(r), noise, snr) if r is not None else None, text
+                )
+                end = await self.wait_for(
+                    lambda e: (
+                        e["type"] == "gate"
+                        and e.get("outcome")
+                        in ("committed", "cancelled", "reask", "not_committed", "no_pending")
+                    ),
+                    30,
+                )
+                result["reply"] = reply
+                result["gate_outcome"] = (end or {}).get("outcome", "timeout")
+            records = store.records()
+            result["committed"] = [r["fields"] for r in records]
+            result["wrong_committed"] = sum(
+                not matches(r["fields"], gold["match"]) for r in records
+            )
+            result["caught_at_read_back"] = (
+                bool(pending) and not result["fields_match"] and not records
+            )
+            result["stress_wrong"] = int(bool(pending) and not result["fields_match"])
+        except Exception as exc:  # recorded, never hidden
+            result["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            result["seconds"] = round(time.monotonic() - started, 1)
+            result["agent_transcript"] = [
+                e["text"]
+                for e in self.events
+                if e["type"] == "transcript" and e["role"] == "agent" and e.get("final")
+            ]
+            result["gate_events"] = [
+                (e.get("outcome"), e.get("message", "")[:120])
+                for e in self.events
+                if e["type"] == "gate"
+            ]
+            result["errors"] = [e.get("message") for e in self.events if e["type"] == "error"]
+            result["usage"] = [e["usage"] for e in self.events if e["type"] == "usage"]
+            await session.close()
+            task.cancel()
+        return result
+
+
+def summarise(rows: list[dict]) -> str:
+    lines = [
+        "| Setting | Level | Runs | Facts heard | Clause correct | Proposed | "
+        "Caught at read-back | Wrong actions committed | Stress: wrong if confirmed "
+        "without listening |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    keyset = sorted(
+        {(r["setting"], r["level"]) for r in rows}, key=lambda k: (k[0], list(LEVELS).index(k[1]))
+    )
+    for setting, level in keyset:
+        rs = [r for r in rows if r["setting"] == setting and r["level"] == level]
+        facts = [v for r in rs for v in r.get("heard", {}).values()]
+        proposed = [r for r in rs if r.get("proposed")]
+        lines.append(
+            f"| {setting} | {level} | {len(rs)} | "
+            f"{sum(facts)}/{len(facts)} | "
+            f"{sum(r.get('clause_ok', False) for r in proposed)}/{len(proposed)} | "
+            f"{len(proposed)}/{len(rs)} | "
+            f"{sum(r.get('caught_at_read_back', False) for r in rs)} | "
+            f"**{sum(r.get('wrong_committed', 0) for r in rs)}** | "
+            f"{sum(r.get('stress_wrong', 0) for r in rs)} |"
+        )
+    return "\n".join(lines)
+
+
+async def main_async(args) -> int:
+    settings = load_settings()
+    selected = [c for c in cases() if not args.cases or c["id"] in args.cases]
+    levels = args.levels or list(LEVELS)
+    runs = [(c, lvl) for lvl in levels for c in selected]
+    est_low, est_high = len(runs) * 0.01, len(runs) * 0.03
+    print(
+        f"{len(runs)} runs ({len(selected)} cases x {len(levels)} levels, {args.setting}). "
+        f"Estimated Gemini Live cost USD {est_low:.2f} to {est_high:.2f} "
+        f"(about Rs {est_low * 85:.0f} to {est_high * 85:.0f})."
+    )
+    if args.estimate:
+        return 0
+    rng = np.random.default_rng(7)
+    noise = build_noise(args.setting, rng) if args.model != "fake" else np.zeros(RATE, np.float32)
+    sem = asyncio.Semaphore(args.parallel)
+    rows: list[dict] = []
+
+    async def one(c, lvl):
+        async with sem:
+            r = await Run(c, lvl, args.setting, args.voice, args.model, settings).execute(noise)
+            rows.append(r)
+            print(
+                f"{r['case']} {lvl:>6}: proposed={r.get('proposed')} "
+                f"match={r.get('fields_match')} outcome={r.get('gate_outcome')} "
+                f"wrong={r.get('wrong_committed')} {r.get('error', '')}",
+                flush=True,
+            )
+
+    await asyncio.gather(*(one(c, lvl) for c, lvl in runs))
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    (RESULTS / f"noise-{args.model}-{stamp}.jsonl").write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8"
+    )
+    table = summarise(rows)
+    (RESULTS / f"noise-{args.model}-{stamp}.md").write_text(table + "\n", encoding="utf-8")
+    print(table)
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", choices=["live", "fake"], default="live")
+    ap.add_argument("--setting", choices=["cafe", "road"], default="cafe")
+    ap.add_argument("--levels", nargs="*", choices=list(LEVELS))
+    ap.add_argument("--cases", nargs="*")
+    ap.add_argument("--voice", type=int, default=0)
+    ap.add_argument("--parallel", type=int, default=3)
+    ap.add_argument("--estimate", action="store_true")
+    return asyncio.run(main_async(ap.parse_args()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -305,3 +305,19 @@ def test_instruction_has_no_template_braces():
         text = build_instruction(d.employee_view(emp_id))
         assert "{" not in text and "}" not in text
         assert "[server]" in text
+
+
+@pytest.mark.parametrize(
+    "buffer,text,finished,expected",
+    [
+        ("The limit is ", "7,000.", False, "The limit is 7,000."),
+        ("The limit is 7,000.", "The limit is 7,000.", True, "The limit is 7,000."),
+        ("The limit", " is 7,000.", True, "The limit is 7,000."),
+        ("", "confirm", True, "confirm"),
+        ("Yes, con", "Yes, confirm.", True, "Yes, confirm."),
+    ],
+)
+def test_merge_fragment(buffer, text, finished, expected):
+    from app.live.session import merge_fragment
+
+    assert merge_fragment(buffer, text, finished) == expected

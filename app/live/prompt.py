@@ -50,7 +50,21 @@ How you work:
 """
 
 
-def build_instruction(employee_view: dict[str, Any]) -> str:
+POLICY_BLOCK = """
+The company policies, complete. Each line is one clause with its id. Answer only from these.
+For a policy question you may answer directly from this list without calling search_policy;
+call search_policy when you need the facts_needed list or are unsure which clause applies.
+{clauses}
+"""
+
+
+def policy_text() -> str:
+    from app.policy.corpus import load_clauses
+
+    return chr(10).join(f"{c.id} ({c.policy_title}): {c.text}" for c in load_clauses())
+
+
+def build_instruction(employee_view: dict[str, Any], include_policies: bool = False) -> str:
     chain = (
         ", ".join(
             f"{b['name']} ({b['title']}, id {b['id']}, "
@@ -70,4 +84,4 @@ def build_instruction(employee_view: dict[str, Any]) -> str:
         chain=chain,
         server=SERVER_PREFIX,
         typed=TYPED_PREFIX,
-    )
+    ) + (POLICY_BLOCK.replace("{clauses}", policy_text()) if include_policies else "")

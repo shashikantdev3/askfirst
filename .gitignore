@@ -44,3 +44,6 @@ Thumbs.db
 
 # Local tool config
 .claude/
+
+# Offline harness check output is never published
+eval/results/noise-fake-*

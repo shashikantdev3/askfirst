@@ -93,6 +93,31 @@ class Directory:
         v = self.vendor_exact(name)
         return bool(v and v["status"] == "approved")
 
+    # ------------------------------------------------------------ field defaults
+
+    def complete_fields(self, action: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Fill fields the server can know for sure, so the user is not asked for them.
+
+        Spend category comes from the vendor master; a ticket's category comes from the policy
+        of the clause it cites (DSH: data sharing, PRC: procurement, TRV: travel). Severity
+        defaults to medium unless the model set it; it is read back, so the user can change it.
+        Nothing here touches amounts, vendors or approvers.
+        """
+        out = dict(fields)
+        if action == "log_spend_exception" and not out.get("category"):
+            vendor = self.vendor_exact(out.get("vendor", ""))
+            out["category"] = vendor["category"] if vendor else "general"
+        if action == "file_compliance_ticket":
+            prefix = str(out.get("clause_id", "")).split("-")[0].upper()
+            if not out.get("category"):
+                out["category"] = {
+                    "DSH": "data_sharing",
+                    "PRC": "procurement",
+                    "TRV": "travel",
+                }.get(prefix, "other")
+            out.setdefault("severity", "medium")
+        return out
+
     # ------------------------------------------------------------ server-side tier rule
 
     def tier_rule(self, kind: ActionKind, fields: Any, employee: dict[str, Any] | None) -> Tier:

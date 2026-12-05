@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from app.gate.actions import spoken
 from app.gate.gate import ConfirmationGate, GateResult
 from app.policy.facts import facts_for
 
@@ -52,7 +53,7 @@ class ToolBox:
             "status": str(result.outcome),
             "action_id": result.action_id,
             "instruction": result.message,
-            "read_back": result.read_back,
+            "read_back": spoken(result.read_back),
             "errors": result.errors,
         }
 

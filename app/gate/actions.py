@@ -135,3 +135,11 @@ def read_back(
             f" {_clean(a.summary)}. Under clause {a.clause_id}. The approver decides, not me."
         )
     return f"{body} Say confirm to go ahead, or tell me what to change."
+
+
+_DIGITS = __import__("re").compile(r", [0-9][0-9,]* rupees")
+
+
+def spoken(read_back_text: str | None) -> str | None:
+    """The read-back for speech: amounts once, in words. The card on screen keeps the digits."""
+    return _DIGITS.sub("", read_back_text) if read_back_text else read_back_text

@@ -18,6 +18,7 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from app.config import load_settings
 from app.gate.actions import FIELD_MODELS, ActionKind
 from app.gate.gate import ConfirmationGate, GateResult, Outcome
 from app.live.link import (
@@ -29,6 +30,7 @@ from app.live.link import (
     ModelLink,
     SessionSpec,
     TurnComplete,
+    Usage,
     UserTranscript,
 )
 from app.live.prompt import SERVER_PREFIX, TYPED_PREFIX, build_instruction
@@ -58,6 +60,19 @@ TELL_MODEL = {
     Outcome.STALE_CONFIRM,
     Outcome.NEEDS_APPROVER,
 }
+
+
+def merge_fragment(buffer: str, text: str, finished: bool) -> str:
+    """Join transcription fragments. A finished event may carry the whole turn again (ADK sends
+    the full text after the partials); then it replaces the buffer instead of doubling it."""
+    if finished and text:
+        a = " ".join(buffer.split())
+        b = " ".join(text.split())
+        if a and (b == a or b.startswith(a[: max(10, len(a) // 2)])):
+            return text
+        if a and a.endswith(b):
+            return buffer
+    return buffer + text
 
 
 def clause_ids_in(text: str) -> list[str]:
@@ -91,6 +106,7 @@ class LiveSession:
         self.emit = emit
         self.emit_audio = emit_audio
         self.after_commit = after_commit
+        self.policies_in_prompt = bool(load_settings().policies_in_prompt)
         self.ctx = SessionContext(session_id=session_id, employee_id=employee_id)
         self.toolbox = ToolBox(
             gate=gate,
@@ -151,8 +167,7 @@ class LiveSession:
                 clause_id: The policy clause the action relies on, for example PRC-4.2.
                 vendor: Exact vendor name (log_spend_exception).
                 amount_inr: Amount in rupees as a whole number, for example 230000.
-                category: Spend category (log_spend_exception), or for a ticket one of
-                    data_sharing, procurement, travel, other.
+                category: Optional. The server fills it from the vendor or the clause.
                 justification: Why the exception is needed (log_spend_exception).
                 summary: What happened (file_compliance_ticket) or the case (request_approval).
                 severity: low, medium or high (file_compliance_ticket).
@@ -186,6 +201,7 @@ class LiveSession:
         # Keep only the fields this action has; empty values are left out so validation can
         # name what is missing.
         fields = {k: v for k, v in given.items() if k in allowed and v not in ("", 0, None)}
+        fields = self.directory.complete_fields(action, fields)
         out = self.toolbox.dispatch(
             self.ctx, "propose_action", {"action": action, "fields": fields}
         )
@@ -226,7 +242,7 @@ class LiveSession:
         spec = SessionSpec(
             session_id=self.session_id,
             employee=view,
-            system_prompt=build_instruction(view),
+            system_prompt=build_instruction(view, include_policies=self.policies_in_prompt),
             tools=self.tools(),
             vocabulary=vocabulary,
         )
@@ -277,7 +293,7 @@ class LiveSession:
             case AgentAudio(data=data):
                 await self.emit_audio(data)
             case UserTranscript(text=text, finished=finished):
-                self._user_buf += text or ""
+                self._user_buf = merge_fragment(self._user_buf, text or "", finished)
                 await self.emit(
                     {"type": "transcript", "role": "user", "text": self._user_buf, "final": False}
                 )
@@ -286,9 +302,10 @@ class LiveSession:
             case AgentTranscript(text=text, finished=finished):
                 await self._flush_user()  # the user's turn is over once the agent speaks
                 if text:
-                    self._agent_buf += text
+                    before = len(self._agent_buf)
+                    self._agent_buf = merge_fragment(self._agent_buf, text, finished)
                     if self._awaiting_read_back:
-                        self._said_since_propose += len(text)
+                        self._said_since_propose += max(0, len(self._agent_buf) - before)
                 await self.emit(
                     {
                         "type": "transcript",
@@ -316,6 +333,8 @@ class LiveSession:
             case Interrupted():
                 await self._flush_agent()
                 await self.emit({"type": "interrupted"})
+            case Usage(data=data):
+                await self.emit({"type": "usage", "usage": data})
             case LinkError(message=message, fatal=fatal):
                 await self.emit({"type": "error", "message": message, "fatal": fatal})
 

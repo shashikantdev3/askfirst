@@ -8,7 +8,7 @@ ENV PYTHONUNBUFFERED=1 \
     ASKFIRST_STORE=firestore \
     ASKFIRST_AUDIT=bigquery
 
-COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 WORKDIR /srv
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --extra cloud --no-install-project

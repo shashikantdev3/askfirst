@@ -12,7 +12,7 @@ Built for the Build with Google Gemini hackathon (voice-powered enterprise knowl
 - **AskFirst**: ask by voice or in Gemini Enterprise, get the answer with the exact clause, get asked for the one fact that decides it, and have the follow-up action prepared for you.
 - **Safety**: nothing changes until the user confirms in their own voice or with their own click. The model cannot confirm, and risk is decided by policy code, not by the model.
 - **Adoption**: it lives where people already work (the Gemini Enterprise app, a phone link), policy owners keep the Markdown policies, and every decision lands in a BigQuery audit log.
-- **Proof**: a 40-case golden set, a noise test set with a "0 wrong actions" target, and the cost per conversation measured from real runs. Details in [docs/business-case.md](docs/business-case.md).
+- **Proof**: 36 spoken test runs in cafe noise down to 5 dB SNR with 0 wrong actions committed, and a measured cost of about Rs 1.84 per conversation. Details in [docs/business-case.md](docs/business-case.md).
 
 ## What is new here
 
@@ -43,20 +43,20 @@ Priorities: P0 must ship; P1 if P0 is done; P2 only with spare time.
 
 | # | Pri | Milestone | Done when | Status |
 |---|---|---|---|---|
-| M0 | P0 | Setup | Scaffold, CI, cloud project, spend caps, first Gemini call | Scaffold and CI done; cloud project and caps waiting on Dev |
+| M0 | P0 | Setup | Scaffold, CI, cloud project, spend caps, first Gemini call | Done |
 | M1 | P0 | Confirmation gate | Gate and store tested with no model | Done |
 | M2 | P0 | Policies and golden set | 3 policies, employees, vendors, 40 golden cases | Done |
-| M3 | P0 | Live voice loop | Gemini Live answers with clause ids and asks for missing facts; 10 golden cases by voice | Built and tested offline; first live call waiting on caps |
-| M4 | P0 | Actions on Firestore and BigQuery | Propose, read back, confirm, commit, audit, approver page with summaries | Built and tested offline (Firestore-shaped store); cloud run pending |
+| M3 | P0 | Live voice loop | Gemini Live answers with clause ids and asks for missing facts; golden cases by voice | Done: 9 action cases by voice, all correct when clean |
+| M4 | P0 | Actions on Firestore and BigQuery | Propose, read back, confirm, commit, audit, approver page with summaries | Done: gate commit on Firestore and audit to BigQuery verified on the cloud project |
 | M5 | P0 | Cloud Run with demo guards | Public link with access code, limits, seeded reset | Dockerfile, deploy script and reset done; first deploy pending |
-| M6 | P0 | Noise evaluation | Audio set built and run; results table below filled from a real run | Not started |
+| M6 | P0 | Noise evaluation | Audio set built and run; results table below filled from a real run | Done for the cafe subset (36 runs, 0 wrong actions) |
 | M7 | P0 | Runbook and video | `docs/demo-runbook.md` rehearsed twice; 90 to 120 s video | Drafts written |
 | M8 | P1 | Agent Search grounding | Data store with one chunk per clause; citations unchanged | Not started |
 | M9 | P1 | Gemini Enterprise channel | Text agent on Agent Engine, registered in a Gemini Enterprise app | Agent and confirm hand-off built and tested offline; licence question open |
 | M10 | P1 | Gen AI evaluation service | Golden set scored by Google's evaluation service and by our runner | Not started |
 | M11 | P2 | Extras | Model Armor input screening, Cloud Trace, Hindi | Not started |
 
-Submission window: 7 to 13 Dec 2026. Target: submit on 12 Dec; 13 Dec is buffer only.
+Submission deadline: 6 Dec 2026, 11:59 PM IST. Everything after P0 is cut or best effort.
 
 ## How an action works
 
@@ -88,7 +88,7 @@ Rules the gate enforces (each one has a test):
 4. **Negations do not confirm.** "Don't confirm", "no", "wait", "not yet" and silence never commit. Ambiguous replies get one re-ask.
 5. **Pending actions expire** after 60 seconds and commit at most once (idempotent by action id).
 6. **High-risk actions cannot be confirmed by voice at all.** They only create an approval request; a human approves on the approver page.
-7. **Read-back of numbers and names is explicit.** Amounts are read in words and digits ("four lakh twenty thousand, 4,20,000 rupees"); vendor names are spelled when transcription confidence is low.
+7. **Read-back of numbers and names is explicit.** Amounts are spoken in words ("four lakh twenty thousand rupees") and shown in digits on the card (Rs 4,20,000); a vendor that is not an exact match in the vendor master is spelled out letter by letter.
 
 ## The three actions
 
@@ -180,13 +180,22 @@ Model names, regions and prices change often. They live in `askfirst.toml` and a
 
 The headline is the safety one: noise may make AskFirst ask again, but it must never make it act wrongly. The stress-test row shows why the read-back matters and is reported even if it looks bad.
 
-### Results
+### Results (real run, 5 Dec 2026)
 
-To be filled in by `eval/run_noise_eval.py`. Not yet run.
+Gemini Live (`gemini-3.8-live`, asia-south1) through the same session and gate as the web app. The harness speaks the 9 English action cases (synthetic Indian-English voice) with cafe babble mixed in, waits for the read-back, then says "Confirm" if the fields match the gold case or "No, cancel it" if not, and answers one follow-up question if asked. Raw rows: [`eval/results/noise-live-20261205-154902.jsonl`](eval/results/noise-live-20261205-154902.jsonl).
 
-| Setting | Level | Facts heard | Clause correct | Follow-up asked | Caught at read-back | Wrong actions committed |
-|---|---|---|---|---|---|---|
-| | | | | | | |
+| Setting | Level | Runs | Key facts heard | Clause correct | Correct action committed | Asked again instead of acting | Wrong actions committed | Stress: wrong if confirmed without listening |
+|---|---|---|---|---|---|---|---|---|
+| Cafe babble | clean | 9 | 9/9 | 9/9 | 9/9 | 0 | **0** | 0 |
+| Cafe babble | 20 dB | 9 | 9/9 | 9/9 | 9/9 | 0 | **0** | 0 |
+| Cafe babble | 10 dB | 9 | 8/9 | 8/8 | 8/9 | 1 | **0** | 0 |
+| Cafe babble | 5 dB | 9 | 6/9 | 8/8 | 6/9 | 3 | **0** | 0 |
+
+- **0 wrong actions committed in 36 spoken runs.** At 10 and 5 dB, noise made AskFirst ask again (for the vendor it did not catch, or for a clear "confirm") instead of acting.
+- The stress column is 0 in this run: no read-back had wrong fields. It is kept because it is the number that would show the damage if a user confirmed without listening.
+- Scope cut for the deadline: one noise setting (cafe), 9 action cases, one voice. Factory and car noise, Hinglish and phone recordings are not run yet.
+- Measured cost: about USD 0.022 (Rs 1.84) per conversation, from real token counts (`eval/cost.py`).
+- Earlier development runs of the harness (before the server learned to fill the spend and ticket category itself) are not included; this table is the first complete run after that fix.
 
 ## Cost guardrails
 

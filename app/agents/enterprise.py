@@ -142,7 +142,7 @@ class EnterpriseTools:
             clause_id: The policy clause relied on, for example PRC-4.2.
             vendor: Exact vendor name (log_spend_exception).
             amount_inr: Amount in rupees as a whole number.
-            category: Spend category, or for a ticket data_sharing, procurement, travel, other.
+            category: Optional. The server fills it from the vendor or the clause.
             justification: Why the exception is needed (log_spend_exception).
             summary: What happened (ticket) or the case summary (request_approval).
             severity: low, medium or high (file_compliance_ticket).
@@ -167,6 +167,7 @@ class EnterpriseTools:
         except ValueError:
             allowed = set()
         fields = {k: v for k, v in given.items() if k in allowed and v not in ("", 0, None)}
+        fields = self.directory.complete_fields(action, fields)
         result = self.gate.propose(self._session(tool_context), self.employee_id, action, fields)
         out = {
             "status": str(result.outcome),

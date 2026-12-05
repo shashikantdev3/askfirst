@@ -202,3 +202,20 @@ def test_missing_fact_is_flagged_by_the_expected_clauses(case):
     from app.policy.facts import facts_for
 
     assert case["missing_fact"] in facts_for(case["expected_clauses"]), case["id"]
+
+
+def test_complete_fields_fills_only_safe_defaults(directory):
+    se = directory.complete_fields(
+        "log_spend_exception", {"vendor": "Deccan Hydraulics", "amount_inr": 1}
+    )
+    assert se["category"] == "hydraulic spares" and se["amount_inr"] == 1
+    ct = directory.complete_fields(
+        "file_compliance_ticket", {"clause_id": "DSH-3.1", "summary": "x"}
+    )
+    assert ct["category"] == "data_sharing" and ct["severity"] == "medium"
+    kept = directory.complete_fields(
+        "file_compliance_ticket", {"clause_id": "DSH-3.1", "severity": "high"}
+    )
+    assert kept["severity"] == "high"
+    ar = directory.complete_fields("request_approval", {"amount_inr": 5})
+    assert ar == {"amount_inr": 5}

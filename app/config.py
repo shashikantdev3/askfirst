@@ -36,6 +36,8 @@ class Settings:
     embedding_model: str = ""
     voice_name: str = ""
     language_code: str = "en-IN"
+    thinking_budget: int = -1  # -1: model default; 0: no thinking (lower latency)
+    policies_in_prompt: int = 1  # 1: all clauses in the voice instruction (no tool hop needed)
     store: str = "memory"  # "memory" or "firestore"
     audit: str = "memory"  # "memory" or "bigquery"
     bigquery_dataset: str = "askfirst"
@@ -56,6 +58,8 @@ _ENV = {
     "embedding_model": "ASKFIRST_EMBEDDING_MODEL",
     "voice_name": "ASKFIRST_VOICE",
     "language_code": "ASKFIRST_LANGUAGE",
+    "thinking_budget": "ASKFIRST_THINKING_BUDGET",
+    "policies_in_prompt": "ASKFIRST_POLICIES_IN_PROMPT",
     "store": "ASKFIRST_STORE",
     "audit": "ASKFIRST_AUDIT",
     "bigquery_dataset": "ASKFIRST_BQ_DATASET",

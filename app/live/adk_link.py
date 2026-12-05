@@ -20,6 +20,7 @@ from app.live.link import (
     LinkEvent,
     SessionSpec,
     TurnComplete,
+    Usage,
     UserTranscript,
 )
 
@@ -47,11 +48,17 @@ class AdkLink:
         configure_vertex_env(settings)
         self.types = types
         self.spec = spec
+        gen_config = None
+        if settings.thinking_budget >= 0:
+            gen_config = types.GenerateContentConfig(
+                thinking_config=types.ThinkingConfig(thinking_budget=settings.thinking_budget)
+            )
         agent = LlmAgent(
             name="askfirst",
             model=settings.live_model,
             instruction=spec.system_prompt,
             tools=list(spec.tools.values()),
+            generate_content_config=gen_config,
         )
         self.runner = Runner(
             app_name=APP_NAME,
@@ -122,6 +129,8 @@ class AdkLink:
                 if ev.turn_complete:
                     status = getattr(ev, "interaction_status", None)
                     yield TurnComplete(idle=status in (None, types.InteractionStatus.IDLE))
+                if getattr(ev, "usage_metadata", None):
+                    yield Usage(ev.usage_metadata.model_dump(mode="json", exclude_none=True))
                 if getattr(ev, "error_code", None):
                     yield LinkError(f"{ev.error_code}: {ev.error_message}", fatal=False)
         except Exception as exc:  # surfaced to the page; the gate state is unaffected

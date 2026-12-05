@@ -18,10 +18,13 @@ $sa = "askfirst-run@$Project.iam.gserviceaccount.com"
 
 if (-not $SkipIam) {
   # A dedicated, least-privilege identity for the service (no keys are created).
-  gcloud iam service-accounts describe $sa --project $Project 2>$null
-  if ($LASTEXITCODE -ne 0) {
+  $exists = gcloud iam service-accounts list --project $Project --filter "email:$sa" --format "value(email)"
+  if (-not $exists) {
     gcloud iam service-accounts create askfirst-run --project $Project --display-name "AskFirst Cloud Run"
   }
+  # Source deploys build with the default compute service account; new projects need this role.
+  $num = gcloud projects describe $Project --format "value(projectNumber)"
+  gcloud projects add-iam-policy-binding $Project --member "serviceAccount:$num-compute@developer.gserviceaccount.com" --role "roles/run.builder" --condition None | Out-Null
   foreach ($role in @("roles/aiplatform.user", "roles/datastore.user", "roles/bigquery.dataEditor", "roles/bigquery.jobUser", "roles/logging.logWriter")) {
     gcloud projects add-iam-policy-binding $Project --member "serviceAccount:$sa" --role $role --condition None | Out-Null
   }
