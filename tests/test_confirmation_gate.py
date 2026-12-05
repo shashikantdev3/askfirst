@@ -488,3 +488,18 @@ def test_confirm_without_speech_evidence_is_not_accepted(gate, store, audit):
 def test_unknown_speech_evidence_does_not_block(gate):
     propose_and_read_back(gate)  # e.g. no microphone audio reached the server to measure
     assert gate.on_user_transcript("S1", "confirm", speech_margin_db=None).committed
+
+
+def test_nobody_approves_their_own_request(gate, store):
+    """PRC-2.6, enforced by the gate whatever the approver page's token says."""
+    # proposing a request to yourself is refused outright
+    own = gate.propose("S1", "E201", "request_approval", {**APPROVAL, "approver_id": "E201"})
+    assert own.outcome is Outcome.INVALID and store.records() == []
+    # a request that names the requester as approver (e.g. written straight into the store)
+    p = propose_and_read_back(gate, ActionKind.REQUEST_APPROVAL, APPROVAL)
+    ref = gate.on_user_transcript("S1", "confirm").reference
+    store.update_record(ref, employee_id=APPROVAL["approver_id"])
+    result = gate.approver_decide(ref, APPROVAL["approver_id"], approve=True)
+    assert result.outcome is Outcome.FORBIDDEN
+    assert store.get_record(ref)["status"] == "awaiting_approver"
+    assert p.outcome is Outcome.PROPOSED

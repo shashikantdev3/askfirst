@@ -225,6 +225,24 @@ class ConfirmationGate:
                 errors=errors,
             )
 
+        if (
+            action_kind is ActionKind.REQUEST_APPROVAL
+            and getattr(fields, "approver_id", None) == employee_id
+        ):
+            self._log(
+                "propose",
+                Outcome.INVALID,
+                session_id=session_id,
+                source=Source.MODEL_TOOL,
+                kind=action_kind,
+                errors=["approver is the requester"],
+            )
+            return GateResult(
+                Outcome.INVALID,
+                "Nothing was stored: nobody may approve their own request (clause PRC-2.6). "
+                "Send it to the next approver up the reporting line.",
+                errors=["approver is the requester"],
+            )
         employee = self.get_employee(employee_id)
         tier = self.tier_rule(action_kind, fields, employee)
         digest = fields_hash(action_kind, fields)
@@ -628,6 +646,20 @@ class ConfirmationGate:
                 approver_id=approver_id,
             )
             return GateResult(Outcome.FORBIDDEN, "Only the named approver can decide this.")
+        if record.get("employee_id") == approver_id:
+            # PRC-2.6: nobody may approve a purchase they requested, whatever the token says.
+            self._log(
+                "approver",
+                Outcome.FORBIDDEN,
+                session_id=session,
+                source=Source.APPROVER,
+                reference=reference,
+                approver_id=approver_id,
+                reason="requester cannot approve their own request",
+            )
+            return GateResult(
+                Outcome.FORBIDDEN, "Nobody may approve their own request (clause PRC-2.6)."
+            )
         if record["status"] != "awaiting_approver":
             return GateResult(
                 Outcome.ALREADY_COMMITTED, f"Already {record['status']}.", reference=reference

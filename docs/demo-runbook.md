@@ -7,7 +7,7 @@ For a live demo or a recording. Rehearse twice from a clean reset before the rea
 1. If the service is scaled to zero, set one warm instance (judging window only; it costs money while on):
    `gcloud run services update askfirst --region asia-south1 --min-instances 1`
 2. Reset the demo data: `uv run python data/reset.py --url <service-url> --code <demo-code>`. Expect "5 seed records loaded".
-3. Open the AskFirst page with `?debug=1` and the approver page (`/approver?as=E201`) in a second tab.
+3. Open the AskFirst page with `?debug=1` and the approver page in a second tab (pick Ravi Menon, enter the demo code).
 4. Do one warm-up question as Shashikant (E101) to wake the model session, then reset again.
 5. Headset on; check the mic level bar moves; close other apps that use the mic.
 

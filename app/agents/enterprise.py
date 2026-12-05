@@ -1,5 +1,5 @@
-"""AskFirst as a text agent on Agent Engine (Agent Runtime), built to be registered in a
-Gemini Enterprise app (docs/gemini-enterprise.md). Deployed as
+"""AskFirst as a text agent on Agent Engine (Agent Runtime), registered in the Gemini Enterprise
+app "AskFirst" as "AskFirst policy agent" (docs/gemini-enterprise.md). Deployed as
 projects/241155576748/locations/asia-south1/reasoningEngines/8302359524778442752.
 
 Same tools, same gate, same store as the voice app:
@@ -22,6 +22,7 @@ from typing import Any
 
 from app.agents.summariser import vertex_kwargs
 from app.config import load_settings
+from app.gate.actions import TYPED_ENDING, VOICE_ENDING
 from app.gate.gate import ConfirmationGate
 from app.gate.store import MemoryAudit
 from app.policy.agent_search import make_index
@@ -204,7 +205,8 @@ class EnterpriseTools:
         out = {
             "status": str(result.outcome),
             "instruction": result.message,
-            "read_back": result.read_back,
+            # Typed chat cannot confirm: the read-back points to the button, not to "say confirm".
+            "read_back": (result.read_back or "").replace(VOICE_ENDING, TYPED_ENDING) or None,
             "errors": result.errors,
         }
         if result.action_id:

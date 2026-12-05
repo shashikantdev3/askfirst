@@ -176,3 +176,22 @@ def test_approval_request_gets_a_summary():
     assert "Shashikant Dev" in row["summary"]
     assert "2,50,000" in row["summary"]  # the exception ceiling
     assert row["summary_by"] == "template"
+
+
+def test_approver_cannot_see_or_decide_their_own_request():
+    client, rt = make_client()
+    rt.store.put_record(
+        {
+            "reference": "AR-0090", "kind": "request_approval", "employee_id": "E201",
+            "status": "awaiting_approver", "tier": "high", "confirmed_by": "confirm_button",
+            "session_id": "t", "action_id": "t-1", "fields_hash": "t", "committed_at": 1.0,
+            "fields": {"approver_id": "E201", "subject": "Own request", "summary": "x",
+                       "amount_inr": 500000, "clause_id": "PRC-5.1"},
+        }
+    )  # fmt: skip
+    ravi = approver_token(client, "E201")
+    listed = client.get("/api/approvals", params={"token": ravi}).json()["approvals"]
+    assert "AR-0090" not in [r["reference"] for r in listed]
+    r = client.post("/api/approvals/AR-0090/decide", json={"token": ravi, "approve": True})
+    assert r.status_code == 409 and "own request" in r.json()["message"]
+    assert rt.store.get_record("AR-0090")["status"] == "awaiting_approver"

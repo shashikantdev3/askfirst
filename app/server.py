@@ -337,6 +337,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             r
             for r in rt.store.records(ActionKind.REQUEST_APPROVAL)
             if r["fields"]["approver_id"] == approver_id
+            and r.get("employee_id") != approver_id  # never your own request (PRC-2.6)
         ]
         for r in rows:
             requester = rt.directory.employee(r["employee_id"]) or {}

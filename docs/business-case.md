@@ -22,7 +22,7 @@ Mid-size manufacturers run on approval limits, vendor rules, data-sharing rules 
 
 ## Why it would be adopted
 
-- **It is where people already are.** A phone link for voice, with no new app to install. A text channel for the Gemini Enterprise app, for people at a desk, is built and scored with Google's Gen AI evaluation service; its deployment status is in the README plan table.
+- **It is where people already are.** A phone link for voice, with no new app to install. For people at a desk, the same agent is registered in the Gemini Enterprise app, so it sits next to the tools they already use.
 - **Policy owners keep control.** Policies are Markdown files with clause ids, owned by Finance, the DPO and HR. Changing a limit is a reviewed text change, not a prompt change.
 - **Risk stays with people.** The model never approves anything. Medium-risk actions need the user's own confirmation; high-risk ones go to a named approver.
 - **Auditable by default.** Every decision lands in BigQuery with the clause ids and the confirmation source (voice transcription or button).
@@ -58,7 +58,7 @@ Measured from the API's usage metadata in our eval runs, at list prices (USD 1 =
 | Voice, policy questions and escalations (golden set, no action committed) | 30 | about 9,900 text + 370 audio | about 480 text + 320 audio | 0.015 | about 1.24 | `eval/results/golden-live-20261205-223804.jsonl` via `eval/cost.py` |
 | Voice, echo test (read-back played back into the mic; no commit) | 18 | about 14,100 text + 1,300 audio | about 780 text + 400 audio | 0.023 | about 1.93 | `eval/results/noise-live-echo-20261205-212559.jsonl` via `eval/cost.py` |
 
-The text channel (an ADK agent for Agent Engine and Gemini Enterprise) is not deployed yet, so it has no measured cost and none is claimed.
+The text channel (the same agent on Agent Engine, registered in Gemini Enterprise) is deployed, but its cost per conversation has not been measured separately, so none is claimed here.
 
 List prices used for the calculation are in `docs/decisions.md` with the date they were checked.
 

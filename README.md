@@ -23,7 +23,7 @@ The 60-second path, signed in as Shashikant Dev (maintenance manager, one of two
 | Rubric area | What we built | Evidence |
 |---|---|---|
 | Use case and business case | Spoken policy answers with the clause, a question for the missing fact, three real actions, high-risk cases to a named person | [docs/business-case.md](docs/business-case.md) (measured cost, sourced risk figures, pilot KPIs) |
-| Gemini Enterprise and Google AI | Gemini Live (`gemini-3.8-live`) through Google ADK on Vertex AI; an ADK text agent with a case-summariser sub-agent, deployed on Agent Engine (Agent Runtime) with managed sessions, grounded with an Agent Search data store; Google's Gen AI evaluation service; Cloud Run, Firestore, BigQuery | [Architecture](#architecture-and-agents), [agentic design](#agentic-design-what-the-model-decides-and-what-it-cannot), [`agent_engine/askfirst`](agent_engine/askfirst), [Agent Engine query](eval/results/agent-engine-query-20261206.md), [retrieval results](#retrieval-agent-search-against-bm25-real-run-6-dec-2026), [Gen AI evaluation](#text-agent-scored-by-googles-gen-ai-evaluation-service-real-run-5-dec-2026), [docs/gemini-enterprise.md](docs/gemini-enterprise.md) |
+| Gemini Enterprise and Google AI | Gemini Live (`gemini-3.8-live`) through Google ADK on Vertex AI; an ADK text agent with a case-summariser sub-agent, deployed on Agent Engine (Agent Runtime) with managed sessions, grounded with an Agent Search data store, **registered in a Gemini Enterprise app and tested there end to end**; Google's Gen AI evaluation service; Cloud Run, Firestore, BigQuery | [Architecture](#architecture-and-agents), [agentic design](#agentic-design-what-the-model-decides-and-what-it-cannot), [Gemini Enterprise screenshots](#gemini-enterprise-end-to-end-6-dec-2026), [`agent_engine/askfirst`](agent_engine/askfirst), [Agent Engine query](eval/results/agent-engine-query-20261206.md), [retrieval results](#retrieval-agent-search-against-bm25-real-run-6-dec-2026), [Gen AI evaluation](#text-agent-scored-by-googles-gen-ai-evaluation-service-real-run-5-dec-2026), [docs/gemini-enterprise.md](docs/gemini-enterprise.md) |
 | Product quality and safety | A confirmation gate the model cannot reach: only the user's own speech or click commits; echoes of the agent's voice are dropped; risk tier and approver set by policy code | [Rules the gate enforces](#how-an-action-works), `tests/` (CI on every push), [noise and echo results](#results-real-run-5-dec-2026) |
 | Innovation | Read-back before any action, spoken confirmation checked server-side, tested in café, factory and car noise and against its own echo | [Noise evaluation](#noise-evaluation) |
 
@@ -31,13 +31,14 @@ The 60-second path, signed in as Shashikant Dev (maintenance manager, one of two
 
 | Test | Result |
 |---|---|
-| Spoken actions in café, factory and car noise, down to 5 dB | 72 runs, **0 wrong actions committed** |
+| Spoken actions in café, factory and car noise, down to 5 dB | **108 spoken runs in noise, 0 wrong actions committed** (72 with a quiet mic between turns, 36 with the noise always on; completion drops in loud babble, see the results) |
 | The agent's own read-back played back into the microphone | 17 echoes, **0 commits** |
 | Noise only, no user speech, while a read-back waits | 9 runs, **0 commits** (1 before the speech-evidence rule) |
 | A bystander's "confirm" while a read-back waits (known limit) | 2 commits in 9; the gate does not verify the speaker |
 | 30 golden policy questions, by voice | Right clause cited in 29; missing fact asked first in 10 of 10 |
 | 40 golden cases, text agent, Google's Gen AI evaluation service | Judged policy-correct in 35 of 40; grounded in 37 of 40 |
 | Retrieval: right clause in the top 3, 40 golden queries | Agent Search + BM25: 37/40; BM25 alone: 32/40 |
+| The same agent inside Gemini Enterprise, typed question to approval request | Clause answer, offer, request prepared, confirmed on the AskFirst page: AR-0021 ([screenshots](#gemini-enterprise-end-to-end-6-dec-2026)) |
 | The same agent deployed on Agent Engine, 40 cases, judged by a different model | Policy-correct in 33 of 39 scored; grounded in 32 of 40 |
 | Cost per voice conversation, from token counts | About Rs 1.84 |
 
@@ -55,8 +56,8 @@ Screenshots: local run on the live Gemini model, 5 Dec 2026 (typed questions; th
 - **Problem**: employees make spend, data-sharing and travel calls every day against policies they have not read; mistakes surface later as audit findings or data incidents.
 - **AskFirst**: ask by voice on a phone or laptop, get the answer with the exact clause, get asked for the one fact that decides it, and have the follow-up action prepared for you.
 - **Safety**: nothing changes until the user confirms in their own voice or with their own click. The model cannot confirm, and risk is decided by policy code, not by the model.
-- **Adoption**: it is a phone link, with nothing to install; policy owners keep the Markdown policies; every decision lands in a BigQuery audit log. A text channel for the Gemini Enterprise app is built and scored with Google's Gen AI evaluation service (deployment status in the plan table).
-- **Proof**: 72 spoken test runs in cafe, factory and car noise down to 5 dB SNR with 0 wrong actions committed; the agent's own read-back echoed back into the microphone 17 times with 0 commits; 30 golden policy questions by voice with the right clause cited in 29; and a measured cost of about Rs 1.84 per conversation. Details in [docs/business-case.md](docs/business-case.md).
+- **Adoption**: it is a phone link, with nothing to install; policy owners keep the Markdown policies; every decision lands in a BigQuery audit log. People at a desk use the same agent inside the Gemini Enterprise app, where it is registered and tested.
+- **Proof**: 108 spoken runs in noise, 0 wrong actions committed (cafe, factory and car, down to 5 dB SNR); the agent's own read-back echoed back into the microphone 17 times with 0 commits; 30 golden policy questions by voice with the right clause cited in 29; and a measured cost of about Rs 1.84 per conversation. Details in [docs/business-case.md](docs/business-case.md).
 
 ## What is new here
 
@@ -79,7 +80,7 @@ AskFirst asks before it answers, and asks before it acts.
 |---|---|---|
 | "Stops at read-only Q&A" | Three state-changing actions in mock enterprise systems: log a spend exception, file a compliance ticket, request an approval | Records appear in Firestore, on the page and on the approver page |
 | "Spoken confirmation" | Every action is read back and needs a spoken "confirm" from the user. A server-side gate, not the model, decides when an action is committed | `tests/test_confirmation_gate.py` |
-| "Test noisy-field voice performance" | 72 spoken test runs in three synthesised noise settings, plus an echo test, with raw results published | `eval/results/` and the tables below |
+| "Test noisy-field voice performance" | 108 spoken runs in noise, 0 wrong actions committed (three synthesised settings), plus echo and false-accept tests, with raw results published | `eval/results/` and the tables below |
 
 ## Plan and status
 
@@ -93,16 +94,15 @@ Priorities: P0 must ship; P1 if P0 is done; P2 only with spare time.
 | M3 | P0 | Live voice loop | Gemini Live answers with clause ids and asks for missing facts; golden cases by voice | Done: 9 action cases by voice, all correct when clean |
 | M4 | P0 | Actions on Firestore and BigQuery | Propose, read back, confirm, commit, audit, approver page with summaries | Done: gate commit on Firestore and audit to BigQuery verified on the cloud project |
 | M5 | P0 | Cloud Run with demo guards | Public link with access code, limits, seeded reset | Deployed in asia-south1; a spoken action committed over the public link (5 Dec) |
-| M6 | P0 | Noise evaluation | Audio set built and run; results table below filled from a real run | Done: 72 spoken runs in café, factory and car noise, 0 wrong actions; echo test 17 echoes, 0 commits |
+| M6 | P0 | Noise evaluation | Audio set built and run; results table below filled from a real run | Done: 108 spoken runs in noise, 0 wrong actions committed; echo test 17 echoes, 0 commits |
 | M7 | P0 | Runbook and video | `docs/demo-runbook.md` rehearsed twice; 90 to 120 s video | Runbook and script written; video not recorded yet |
-| M8 | P1 | Agent Search grounding | One document per clause in an Agent Search data store; measured against BM25 | Data store `askfirst-policy-clauses` live in `global` (51 clauses); hybrid retrieval (Agent Search fused with BM25) configured for the text agent on Agent Engine; voice keeps BM25 for latency. Results below |
-| M9 | P1 | Gemini Enterprise channel | Text agent on Agent Engine, registered in a Gemini Enterprise app | **Deployed on Agent Engine** (6 Dec): `projects/241155576748/locations/asia-south1/reasoningEngines/8302359524778442752` ([query transcript](eval/results/agent-engine-query-20261206.md)); scored on Agent Engine by Google's Gen AI evaluation service (below). Gemini Enterprise registration pending ([docs/gemini-enterprise.md](docs/gemini-enterprise.md)) |
+| M8 | P1 | Agent Search grounding | One document per clause in an Agent Search data store; measured against BM25 | Data store `askfirst-policy-clauses` live in `global` (51 clauses); hybrid retrieval (Agent Search fused with BM25) live on the text agent on Agent Engine since the 6 Dec redeploy; voice keeps BM25 for latency. Results below |
+| M9 | P1 | Gemini Enterprise channel | Text agent on Agent Engine, registered in a Gemini Enterprise app | **Done, 6 Dec.** Deployed on Agent Engine (`projects/241155576748/locations/asia-south1/reasoningEngines/8302359524778442752`) and **registered in a Gemini Enterprise app** (app `AskFirst`, global, Plus trial; agent "AskFirst policy agent", type Agent Engine, enabled). Tested end to end in the Gemini Enterprise web app: clause answer, approval request, confirm link, AR-0021 ([screenshots](#gemini-enterprise-end-to-end-6-dec-2026)). Scored by Google's Gen AI evaluation service on Agent Engine (below) |
 
 Submission deadline: 6 Dec 2026, 11:59 PM IST.
 
 ### Roadmap (not built yet)
 
-- Registering the deployed agent in a Gemini Enterprise app (steps in [docs/gemini-enterprise.md](docs/gemini-enterprise.md)).
 - Real recorded noise and phone recordings in the noise set, more voices, Hinglish action cases by voice.
 - Speaker verification for the voice confirm (today a bystander's "confirm" can commit; see the false-accept test).
 - Model Armor input screening, Cloud Trace, Hindi.
@@ -157,7 +157,7 @@ Rules the gate enforces (each one has a test):
 flowchart LR
   subgraph Channels
     V["Voice web app (phone or laptop)"]
-    GE["Gemini Enterprise app<br/>(registration: docs/gemini-enterprise.md)"]
+    GE["Gemini Enterprise app AskFirst (global)<br/>agent: AskFirst policy agent"]
   end
   subgraph CR["Cloud Run service askfirst (asia-south1)"]
     WS["WebSocket session"]
@@ -189,14 +189,14 @@ flowchart LR
   G --> BQ
 ```
 
-- **Root agent** (one definition, two channels): retrieves clauses (`search_policy`), detects missing facts (`facts_needed`, from a rule table in `app/policy/facts.py`), proposes actions (`propose_action`) and escalates (`request_approval`). Voice runs on Gemini Live through ADK bidi-streaming and is deployed. The text channel is the same tools in an ADK agent built for Agent Engine and Gemini Enterprise (`app/agents/enterprise.py`, packaged in `agent_engine/askfirst`), scored by Google's Gen AI evaluation service; its deploy and registration status is in the plan table.
+- **Root agent** (one definition, two channels): retrieves clauses (`search_policy`), detects missing facts (`facts_needed`, from a rule table in `app/policy/facts.py`), proposes actions (`propose_action`) and escalates (`request_approval`). Voice runs on Gemini Live through ADK bidi-streaming and is deployed. The text channel is the same tools in an ADK agent built for Agent Engine and Gemini Enterprise (`app/agents/enterprise.py`, packaged in `agent_engine/askfirst`), scored by Google's Gen AI evaluation service; it is deployed on Agent Engine and registered in a Gemini Enterprise app.
 - **Case-summariser agent**: writes the neutral summary the approver reads. It runs after submission, off the voice path, so it adds no latency.
 - **Confirmation gate** (`app/gate/`): the only code that can commit. It is not an agent and has no model in it.
 - **In the text channel, typed text never commits.** The agent prepares the action and gives a confirm link; the user presses Confirm on the AskFirst page, through the same gate. Approval requests go to the approver page.
 - **Grounding**: every search returns whole clauses, so every citation is a clause id. Two indexes: an in-process BM25 index (`app/policy/search.py`) and an **Agent Search** data store in `global` with one document per clause (`app/policy/agent_search.py`, created by `infra/setup_agent_search.py`). The text agent on Agent Engine uses both, fused by reciprocal rank (`ASKFIRST_RETRIEVAL=hybrid`), with BM25 as the fallback if Agent Search fails. The voice agent keeps BM25 alone: an Agent Search query took about 0.9 s from Pune, and a spoken turn can search two or three times. The voice prompt also carries the full clause list.
 - **Model access**: Vertex AI (Agent Platform) with Application Default Credentials. No API keys anywhere.
 - **Demo access**: a "sign in as" picker of the demo employees behind a demo access code, a per-session time limit and a sessions-per-hour limit, so a public link cannot burn the cloud credit.
-- **Who is who (demo auth)**: in the Gemini Enterprise channel the agent maps the signed-in user Gemini Enterprise passes (an email) to an employee id with a small table (`data/ge_users.json`, fictional addresses; real accounts are added at deploy time with `ASKFIRST_GE_USERS`, never committed); unknown users act as the demo default. The approver page signs in with the demo code and receives a token bound to one approver (an HMAC of the approver id); listing and deciding need that token, not an id typed into the URL. In a real deployment both come from the company's identity provider.
+- **Who is who (demo auth; in production, identity comes from the company's identity provider)**: in the Gemini Enterprise channel the agent maps the signed-in user Gemini Enterprise passes (an email) to an employee id with a small table (`data/ge_users.json`, fictional addresses; real accounts are added at deploy time with `ASKFIRST_GE_USERS`, never committed); unknown users act as the demo default. The approver page signs in with the demo code and receives a token bound to one approver (an HMAC of the approver id); listing and deciding need that token, not an id typed into the URL. Anyone with the demo code can sign in as any approver, so this is demo auth only. Two rules hold regardless, in the gate: only the named approver can decide a request, and nobody can decide their own request (PRC-2.6), which the approver page also never lists. In a real deployment both identities come from the company's identity provider.
 
 ### Agentic design: what the model decides, and what it cannot
 
@@ -377,6 +377,29 @@ What failed, from the judge's explanations:
 - First runs of the script used the evaluation service's built-in GROUNDING metric; it returned no parsed sentences for this dataset ("No sentences found"), so it was replaced by the explicit `grounded` metric above. The service's default judge model is not available to this project, so the judge is set to `gemini-3.5-flash` on the global endpoint.
 - Cost: about 370,000 input and 69,000 output tokens for the agent, plus 120 judge calls; under USD 1 by our estimate (the `gemini-3.5-flash` list price was not checked).
 
+### Gemini Enterprise, end to end (6 Dec 2026)
+
+The Agent Engine agent is registered in a Gemini Enterprise app (app `AskFirst`, global, Gemini Enterprise Plus trial; agent "AskFirst policy agent", agent id 1186854835886775005, type Agent Engine, enabled) and was tested in the Gemini Enterprise web app, signed in as the requester persona:
+
+1. "Can I approve a 4.2 lakh invoice from Brightline Tools?" It answers no under PRC-2.2 (a manager's limit is two lakh), notes PRC-2.3 (a director can approve up to ten lakh) and asks "Shall I prepare an approval request to Ravi Menon?" It does not prepare anything unasked.
+2. "Yes, raise an approval request for it; the tooling for the press line 2 rebuild is already delivered." It prepares the request to Ravi Menon and returns a confirm link: "Nothing is done until you press Confirm on that page."
+3. The link opens the AskFirst confirm page with the read-back, the case summary, approver E201, clause PRC-5.1 and Rs 4,20,000, open for its time window. **In Gemini Enterprise the confirmation is this click on the AskFirst page**: typed chat cannot confirm, and the click goes through the same gate, bound to the action id and fields. After Confirm: "Sent to the approver. Reference AR-0021."
+
+The agent knows who is asking from the user Gemini Enterprise passes; a small demo table maps accounts to employees (`data/ge_users.json`, plus real accounts set at deploy time). An account that is not in the table acts as the demo requester, Shashikant Dev (E101).
+
+One gap seen in this test: the first answer cited the limits (PRC-2.2, PRC-2.3) but not the exception ceiling of 2.5 lakh (PRC-4.1), which is the reason no spend exception can cover 4.2 lakh. Gemini Enterprise wraps the confirm link in its usual google.com redirect notice.
+
+<p>
+  <img src="docs/img/ge-agents-list.png" alt="Gemini Enterprise console: the AskFirst app's agents table lists AskFirst policy agent, type Agent Engine, enabled" width="720">
+</p>
+<p>
+  <img src="docs/img/ge-chat-confirm-link.png" alt="Gemini Enterprise chat with AskFirst policy agent: clause answer, offer to prepare an approval request, then the request with a confirm link" width="720">
+</p>
+<p>
+  <img src="docs/img/ge-confirm-page.png" alt="AskFirst confirm page reached from Gemini Enterprise: read-back, summary, approver, clause, amount, Confirm button" width="360">
+  <img src="docs/img/ge-confirm-done.png" alt="The same page after Confirm: sent to the approver, reference AR-0021" width="360">
+</p>
+
 ### The same evaluation against the agent deployed on Agent Engine (real run, 6 Dec 2026)
 
 All 40 golden cases against the deployed agent (`reasoningEngines/8302359524778442752`, asia-south1), through the Agent Engine API in **managed sessions** (one session per conversation: `create_session`, then `stream_query`). Each case is signed in as its own employee's address from the demo user map, as Gemini Enterprise would pass the signed-in user. Same rules and metrics as above; conversations were run one at a time because of Agent Engine's per-minute query quota. Two judges score the same conversations, because a model grading its own answers may be generous: `gemini-3.1-flash-lite` (a different model from the agent's `gemini-3.5-flash`) and, for comparison, `gemini-3.5-flash` itself. Results: [`eval/results/genai-eval-agent-engine-20261206-005701.md`](eval/results/genai-eval-agent-engine-20261206-005701.md) (the `.jsonl` has every explanation).
@@ -388,7 +411,7 @@ All 40 golden cases against the deployed agent (`reasoningEngines/83023595247784
 
 - The judges disagree most on grounding (32 against 38): the different-model judge is stricter. We report both and treat the lower numbers as the honest ones. One case got no policy_correct score from the first judge.
 - Rule misses: G30 (Hinglish, the amount understood as 2.2 lakh instead of 2.1; the read-back would show it before any confirm) and G31 (asked for the data class instead of filing the ticket).
-- This deployed version retrieves with BM25; the Agent Search hybrid below is configured for the next deploy.
+- This run used the version deployed before 6 Dec morning, which retrieved with BM25 alone; the redeploy that morning switched the text agent to the Agent Search hybrid below. The 40 cases were not re-run on it, to stay within budget. A 3-question check on the redeployed agent, with its logs, shows Agent Search answering two queries and BM25 covering the third, where Agent Search found nothing: [`agent-engine-hybrid-check-20261206.md`](eval/results/agent-engine-hybrid-check-20261206.md).
 - An earlier partial run (13 cases, before the per-user mapping was deployed): [`genai-eval-agent-engine-20261206-002009.md`](eval/results/genai-eval-agent-engine-20261206-002009.md).
 
 ### Retrieval: Agent Search against BM25 (real run, 6 Dec 2026)
@@ -431,7 +454,7 @@ Full script with timings: [docs/video-script.md](docs/video-script.md).
 | 12 to 42 s | Clause, missing fact, read-back, correction, "confirm", SE-0103 |
 | 42 to 62 s | Approval request; the approver decides with the agent's summary |
 | 62 to 80 s | Gate log (model output ignored), noise and echo results |
-| 80 to 90 s | The same agent in Gemini Enterprise (or on Agent Engine, if registration was not possible) |
+| 80 to 90 s | The same agent inside Gemini Enterprise: typed question, confirm link, confirm page |
 | 90 to 110 s | Architecture, measured cost, close |
 
 ## Live demo checklist

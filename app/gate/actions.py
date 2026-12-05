@@ -107,6 +107,10 @@ def spell(name: str) -> str:
     return "-".join(letters)
 
 
+VOICE_ENDING = "Say confirm to go ahead, or tell me what to change."
+TYPED_ENDING = "Press Confirm on the AskFirst page to go ahead, or tell me what to change."
+
+
 def read_back(
     kind: ActionKind,
     fields: BaseModel,
@@ -149,7 +153,7 @@ def read_back(
             f"Send an approval request to {approver}: {_subject(a.subject)}{amount}."
             f" Under clause {a.clause_id}. The approver decides, not me."
         )
-    return f"{body} Say confirm to go ahead, or tell me what to change."
+    return f"{body} {VOICE_ENDING}"
 
 
 _DIGITS = re.compile(r", [0-9][0-9,]* rupees")

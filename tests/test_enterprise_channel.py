@@ -113,3 +113,12 @@ def test_real_accounts_come_from_the_environment(monkeypatch):
 
     monkeypatch.setenv("ASKFIRST_GE_USERS", '{"Owner@Example.com": "E201"}')
     assert load_user_map()["owner@example.com"] == "E201"
+
+
+def test_typed_read_back_points_to_the_confirm_button(shared):
+    tools, _client, _store = shared
+    out = tools.propose_action(**SPEND, tool_context=Ctx())
+    assert out["read_back"].endswith(
+        "Press Confirm on the AskFirst page to go ahead, or tell me what to change."
+    )
+    assert "Say confirm" not in out["read_back"]
