@@ -1,4 +1,4 @@
-# Google Cloud setup (done by Dev in the console)
+# Google Cloud setup (done by the project owner in the console)
 
 Everything involving billing, payment, IAM or project creation is done by a person, not by the agent. No API keys are created at any step.
 
@@ -56,13 +56,13 @@ gcloud auth application-default set-quota-project <project-id>
 gcloud config set project <project-id>
 ```
 
-## 7. First test call (agent does this after steps 1 to 6)
+## 7. First test call (after steps 1 to 6)
 
 One short text call to `gemini-3.8-live` in `asia-south1`, then one 5-second audio round trip. Estimated cost: well under Rs 5.
 
 ## 8. Gemini Enterprise trial (for the Gemini Enterprise scene)
 
 1. Open `console.cloud.google.com/freetrial?redirectPath=gemini-enterprise` signed in with the account that owns the project. Choose the **Plus** (or Standard) 30-day trial for this project, location **global**. Business edition is not enough: only Standard and Plus can add custom ADK agents.
-2. Tell me what happens. If it refuses a personal @gmail.com account or asks for a Workspace or Cloud Identity organisation, stop and ask at the hackathon office hours: "Can a personal Google account start a Gemini Enterprise Standard or Plus trial and register a custom ADK agent on Agent Runtime?"
-3. If it works: give your own account a licence and the Gemini Enterprise Admin and User roles. I will deploy the agent to Agent Runtime; you add it in the console under Agents > Add agent > Custom agent via Agent Runtime, with the resource path I give you.
+2. If it refuses a personal @gmail.com account or asks for a Workspace or Cloud Identity organisation, stop here; the open question for the organisers is: "Can a personal Google account start a Gemini Enterprise Standard or Plus trial and register a custom ADK agent on Agent Runtime?"
+3. If it works: give the operator's account a licence and the Gemini Enterprise Admin and User roles. The operator deploys the agent to Agent Runtime, then adds it in the console under Agents > Add agent > Custom agent via Agent Runtime, with the agent's resource path.
 4. The trial lasts 30 days. Start it no earlier than needed, so it covers judging.

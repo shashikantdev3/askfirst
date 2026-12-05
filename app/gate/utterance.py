@@ -23,7 +23,15 @@ class Reply(StrEnum):
 
 
 CONFIRM_WORDS = frozenset({"confirm", "confirmed", "confirming"})
-MAX_CONFIRM_TOKENS = 7
+MAX_CONFIRM_TOKENS = 4  # a confirm is a short standalone reply, never part of a sentence
+
+# The only words allowed before the confirm word ("yes confirm", "haan confirm karo"). Anything
+# else in front, such as "say confirm to go ahead" from an echoed read-back, is not a confirm.
+LEAD_WORDS = frozenset(
+    ["yes", "yeah", "yep", "yup", "ok", "okay", "please", "i", "so", "haan", "hanji", "ji"]
+)
+
+ECHO_THRESHOLD = 0.6  # share of the user's word pairs that also appear in the agent's speech
 
 # Words allowed next to a confirm word. None of them can change what "confirm" means.
 FILLER = frozenset(
@@ -182,10 +190,37 @@ def classify(text: str | None) -> Reply:
         return Reply.NEGATIVE  # "no, the vendor is Brightline"
 
     if words & CONFIRM_WORDS:
-        if words <= CONFIRM_WORDS | FILLER and len(tokens) <= MAX_CONFIRM_TOKENS:
+        first = next(i for i, t in enumerate(tokens) if t in CONFIRM_WORDS)
+        if (
+            len(tokens) <= MAX_CONFIRM_TOKENS
+            and all(t in LEAD_WORDS for t in tokens[:first])
+            and words <= CONFIRM_WORDS | FILLER
+        ):
             return Reply.CONFIRM
-        return Reply.AMBIGUOUS  # "can you confirm the amount first"
+        return Reply.AMBIGUOUS  # "can you confirm the amount first", "say confirm to go ahead"
 
     if words & AFFIRMATIVE or _contains_phrase(joined, AFFIRMATIVE_PHRASES):
         return Reply.AMBIGUOUS
     return Reply.UNRELATED
+
+
+def _pairs(tokens: list[str]) -> set[tuple[str, str]]:
+    return set(zip(tokens, tokens[1:], strict=False))
+
+
+def echo_score(text: str | None, agent_speech: str | None) -> float:
+    """How much of the user's utterance is a copy of what the agent just said, from 0 to 1.
+
+    Word pairs, not single words: a real reply shares single words with the agent ("confirm",
+    the vendor) but rarely whole runs of them, while an echo of the speaker repeats them in order.
+    Utterances under three words score 0; the confirm rules and the playback window cover them.
+    """
+    user = normalise(text)
+    if len(user) < 3:
+        return 0.0
+    mine = _pairs(user)
+    return len(mine & _pairs(normalise(agent_speech))) / len(mine)
+
+
+def is_echo(text: str | None, agent_speech: str | None) -> bool:
+    return echo_score(text, agent_speech) > ECHO_THRESHOLD

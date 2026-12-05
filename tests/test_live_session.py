@@ -6,6 +6,7 @@ import pytest
 
 from app.gate import ConfirmationGate, MemoryAudit, MemoryStore
 from app.live.fake import FakeLink, RuleBrain, SelfConfirmingBrain, parse_amount
+from app.live.link import AgentAudio
 from app.live.session import LiveSession, clause_ids_in
 from app.policy.directory import load_directory
 from app.policy.search import LexicalIndex
@@ -321,3 +322,53 @@ def test_merge_fragment(buffer, text, finished, expected):
     from app.live.session import merge_fragment
 
     assert merge_fragment(buffer, text, finished) == expected
+
+
+def test_echoed_read_back_is_flagged_and_ignored():
+    async def scenario():
+        async with Harness(RuleBrain()) as h:
+            await h.say(EXCEPTION)
+            card = h.last_pending()
+            await h.say(card["read_back"])  # the speaker leaking into the microphone
+            assert "echo" in h.gate_outcomes()
+            assert h.store.records() == []
+            flagged = [e for e in h.of("transcript") if e.get("echo")]
+            assert flagged and flagged[-1]["role"] == "user"
+            await h.say("Confirm.")
+            assert "committed" in h.gate_outcomes()
+
+    run(scenario())
+
+
+def test_confirm_over_agent_audio_needs_repeating():
+    async def scenario():
+        async with Harness(RuleBrain()) as h:
+            now = [1000.0]
+            h.session.clock = lambda: now[0]
+            await h.say(EXCEPTION)
+            await h.link.queue.put(AgentAudio(b"\0" * 48_000))  # one second of agent speech
+            await h.settle()
+            assert h.session.agent_audio_until == 1001.0
+            await h.say("Confirm.")
+            assert "spoke_over_agent" in h.gate_outcomes()
+            assert h.store.records() == []
+            now[0] += 5  # playback over; the agent asked again
+            await h.say("Confirm.")
+            assert "committed" in h.gate_outcomes()
+
+    run(scenario())
+
+
+def test_duplicate_final_transcript_is_dropped():
+    from app.live.link import UserTranscript
+
+    async def scenario():
+        async with Harness(RuleBrain()) as h:
+            await h.say(EXCEPTION)
+            await h.say("Confirm.")
+            assert "committed" in h.gate_outcomes()
+            await h.link.queue.put(UserTranscript("Confirm.", finished=True))  # resent turn
+            await h.settle()
+            assert "no_pending" not in h.gate_outcomes()
+
+    run(scenario())

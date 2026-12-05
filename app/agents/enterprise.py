@@ -87,8 +87,8 @@ class EnterpriseTools:
         employee_id: str | None = None,
     ) -> None:
         settings = load_settings()
-        self.directory = load_directory()
         self.store = store if store is not None else _make_store(settings)
+        self.directory = load_directory().with_store(self.store)
         self.gate = ConfirmationGate(
             self.store,
             audit if audit is not None else _make_audit(settings),

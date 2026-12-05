@@ -1,4 +1,4 @@
-# Deploy AskFirst to Cloud Run. Dev runs this himself; it changes IAM and starts billing.
+# Deploy AskFirst to Cloud Run. The project owner runs this: it changes IAM and starts billing.
 # Usage (PowerShell, from the repo root):
 #   .\infra\deploy.ps1 -Project <project-id>                 # first deploy, min instances 0
 #   .\infra\deploy.ps1 -Project <project-id> -MinInstances 1 # judging window only

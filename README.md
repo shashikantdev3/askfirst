@@ -9,16 +9,16 @@ Built for the Build with Google Gemini hackathon (voice-powered enterprise knowl
 ## Why it matters, in five lines
 
 - **Problem**: employees make spend, data-sharing and travel calls every day against policies they have not read; mistakes surface later as audit findings or data incidents.
-- **AskFirst**: ask by voice or in Gemini Enterprise, get the answer with the exact clause, get asked for the one fact that decides it, and have the follow-up action prepared for you.
+- **AskFirst**: ask by voice on a phone or laptop, get the answer with the exact clause, get asked for the one fact that decides it, and have the follow-up action prepared for you.
 - **Safety**: nothing changes until the user confirms in their own voice or with their own click. The model cannot confirm, and risk is decided by policy code, not by the model.
-- **Adoption**: it lives where people already work (the Gemini Enterprise app, a phone link), policy owners keep the Markdown policies, and every decision lands in a BigQuery audit log.
-- **Proof**: 36 spoken test runs in cafe noise down to 5 dB SNR with 0 wrong actions committed, and a measured cost of about Rs 1.84 per conversation. Details in [docs/business-case.md](docs/business-case.md).
+- **Adoption**: it is a phone link, with nothing to install; policy owners keep the Markdown policies; every decision lands in a BigQuery audit log. A text channel for the Gemini Enterprise app is built and tested offline (see the roadmap).
+- **Proof**: 36 spoken test runs in cafe noise down to 5 dB SNR with 0 wrong actions committed; the agent's own read-back echoed back into the microphone 17 times with 0 commits; and a measured cost of about Rs 1.84 per conversation. Details in [docs/business-case.md](docs/business-case.md).
 
 ## What is new here
 
 1. **A confirmation the model cannot fake.** The only way to commit is the input transcription of the user's own audio, or the user's own click, checked by a server-side gate bound to the exact fields. The model has no confirm tool; its words are logged and ignored. A test model that tries to confirm itself commits nothing (`ASKFIRST_MODEL=selfconfirm`).
 2. **Risk decided by policy, not by the model.** The server computes the tier from the employee record and the vendor master (exception ceiling, unapproved or high-risk vendor, exceptions used). The model cannot talk an action down to a lower tier.
-3. **Honest noise results.** Café, factory and car noise at four levels, with a stress row that shows what would happen if a user confirmed without listening.
+3. **Honest noise results.** Spoken test runs with café babble at four levels, a stress row that shows what would happen if a user confirmed without listening, and an echo test where the agent's own read-back is played back into the microphone.
 
 ## How it works in one line
 
@@ -35,7 +35,7 @@ AskFirst asks before it answers, and asks before it acts.
 |---|---|---|
 | "Stops at read-only Q&A" | Three state-changing actions in mock enterprise systems: log a spend exception, file a compliance ticket, request an approval | Records appear in Firestore, on the page and on the approver page |
 | "Spoken confirmation" | Every action is read back and needs a spoken "confirm" from the user. A server-side gate, not the model, decides when an action is committed | `tests/test_confirmation_gate.py` |
-| "Test noisy-field voice performance" | An audio test set at four noise levels in three settings, with published results, plus a live scene recorded in a real noisy place | `eval/results/` and the table below |
+| "Test noisy-field voice performance" | Spoken test runs at four noise levels (café babble), plus an echo test, with raw results published | `eval/results/` and the tables below |
 
 ## Plan and status
 
@@ -50,13 +50,18 @@ Priorities: P0 must ship; P1 if P0 is done; P2 only with spare time.
 | M4 | P0 | Actions on Firestore and BigQuery | Propose, read back, confirm, commit, audit, approver page with summaries | Done: gate commit on Firestore and audit to BigQuery verified on the cloud project |
 | M5 | P0 | Cloud Run with demo guards | Public link with access code, limits, seeded reset | Deployed in asia-south1; a spoken action committed over the public link (5 Dec) |
 | M6 | P0 | Noise evaluation | Audio set built and run; results table below filled from a real run | Done for the cafe subset (36 runs, 0 wrong actions) |
-| M7 | P0 | Runbook and video | `docs/demo-runbook.md` rehearsed twice; 90 to 120 s video | Drafts written |
-| M8 | P1 | Agent Search grounding | Data store with one chunk per clause; citations unchanged | Not started |
-| M9 | P1 | Gemini Enterprise channel | Text agent on Agent Engine, registered in a Gemini Enterprise app | Agent and confirm hand-off built and tested offline; licence question open |
-| M10 | P1 | Gen AI evaluation service | Golden set scored by Google's evaluation service and by our runner | Not started |
-| M11 | P2 | Extras | Model Armor input screening, Cloud Trace, Hindi | Not started |
+| M7 | P0 | Runbook and video | `docs/demo-runbook.md` rehearsed twice; 90 to 120 s video | Runbook and script written; video not recorded yet |
+| M9 | P1 | Gemini Enterprise channel | Text agent on Agent Engine, registered in a Gemini Enterprise app | Agent and confirm hand-off built and tested offline (`tests/test_enterprise_channel.py`); not deployed or registered yet |
 
-Submission deadline: 6 Dec 2026, 11:59 PM IST. Everything after P0 is cut or best effort.
+Submission deadline: 6 Dec 2026, 11:59 PM IST.
+
+### Roadmap (not built yet)
+
+- Agent Search grounding with one chunk per clause (today: an in-process BM25 index).
+- Deploying the text agent to Agent Engine and registering it in a Gemini Enterprise app.
+- Scoring the golden set with Google's Gen AI evaluation service.
+- More noise settings (factory, car), more voices, Hinglish audio and real phone recordings in the noise set.
+- Model Armor input screening, Cloud Trace, Hindi.
 
 ## How an action works
 
@@ -89,6 +94,8 @@ Rules the gate enforces (each one has a test):
 5. **Pending actions expire** after 60 seconds and commit at most once (idempotent by action id).
 6. **High-risk actions cannot be confirmed by voice at all.** They only create an approval request; a human approves on the approver page.
 7. **Read-back of numbers and names is explicit.** Amounts are spoken in words ("four lakh twenty thousand rupees") and shown in digits on the card (Rs 4,20,000); a vendor that is not an exact match in the vendor master is spelled out letter by letter.
+8. **The agent's own voice cannot confirm.** On phones and Bluetooth headsets the speaker can leak into the microphone, so the agent's words come back as "user" speech, and every read-back ends with "Say confirm". The gate has three defences, all server-side: (a) a "user" utterance that copies what the agent just said (most of its word pairs, in order) is dropped as an echo; (b) a confirm that begins while the agent's audio is still playing, or within 0.7 s after, is not accepted and the agent asks for it again; (c) a confirm must be a short standalone reply of at most four words that starts with "confirm" (or "yes confirm"), so "say confirm to go ahead" can never commit. Each case is logged as `echo -> ignored` with the reason.
+9. **Policy limits are counted from the register, not from memory.** PRC-4.4 allows two spend exceptions per calendar quarter; the server counts the employee's logged exceptions in Firestore, so the third one in a quarter is refused and offered as an approval request to their director.
 
 ## The three actions
 
@@ -104,18 +111,18 @@ Rules the gate enforces (each one has a test):
 flowchart LR
   subgraph Channels
     V["Voice web app (phone or laptop)"]
-    GE["Gemini Enterprise app"]
+    GE["Gemini Enterprise app<br/>(planned)"]
   end
   subgraph CR["Cloud Run: AskFirst server"]
     WS["WebSocket session"]
     G{{"Confirmation gate<br/>(server code, not a model)"}}
     CP["Confirm page and approver page"]
+    SEARCH["Policy index (BM25, in process)<br/>one entry per clause id"]
   end
-  subgraph AP["Gemini Enterprise Agent Platform"]
+  subgraph AP["Vertex AI (Gemini Enterprise Agent Platform)"]
     LIVE["Root agent, voice<br/>ADK + Gemini Live (gemini-3.8-live)"]
-    AE["Root agent, text<br/>ADK on Agent Engine"]
+    AE["Root agent, text<br/>ADK, for Agent Engine (planned)"]
     SUM["Case-summariser agent<br/>(gemini-3.1-flash-lite)"]
-    SEARCH["Agent Search data store<br/>policy clauses with ids"]
   end
   FS[("Firestore<br/>pending actions, records")]
   BQ[("BigQuery<br/>audit log")]
@@ -134,11 +141,11 @@ flowchart LR
   G --> BQ
 ```
 
-- **Root agent** (one definition, two channels): retrieves clauses (`search_policy`), detects missing facts (`facts_needed`, from a rule table in `app/policy/facts.py`), proposes actions (`propose_action`) and escalates (`request_approval`). Voice runs on Gemini Live through ADK bidi-streaming; text runs on Agent Engine and is registered in the Gemini Enterprise app.
+- **Root agent** (one definition, two channels): retrieves clauses (`search_policy`), detects missing facts (`facts_needed`, from a rule table in `app/policy/facts.py`), proposes actions (`propose_action`) and escalates (`request_approval`). Voice runs on Gemini Live through ADK bidi-streaming and is deployed. The text channel is the same tools in an ADK agent built for Agent Engine and Gemini Enterprise (`app/agents/enterprise.py`), tested offline; it is not deployed or registered yet.
 - **Case-summariser agent**: writes the neutral summary the approver reads. It runs after submission, off the voice path, so it adds no latency.
 - **Confirmation gate** (`app/gate/`): the only code that can commit. It is not an agent and has no model in it.
-- **In Gemini Enterprise, typed text never commits.** The agent prepares the action and gives a confirm link; the user presses Confirm on the AskFirst page, through the same gate. Approval requests go to the approver page.
-- **Grounding**: an Agent Search data store over the policies with one chunk per clause, so every citation is a clause id. The in-memory index is the offline and test fallback.
+- **In the text channel, typed text never commits.** The agent prepares the action and gives a confirm link; the user presses Confirm on the AskFirst page, through the same gate. Approval requests go to the approver page.
+- **Grounding**: a BM25 index over the policy clauses, in process (`app/policy/search.py`), one entry per clause, so every citation is a clause id; the prompt also carries the full clause list. A hybrid index (BM25 plus embeddings) is in the code but not switched on; Agent Search is on the roadmap.
 - **Model access**: Vertex AI (Agent Platform) with Application Default Credentials. No API keys anywhere.
 - **Demo access**: a "sign in as" picker of fictional employees behind a demo access code, a per-session time limit and a sessions-per-hour limit, so a public link cannot burn the cloud credit.
 
@@ -159,12 +166,11 @@ Model names, regions and prices change often. They live in `askfirst.toml` and a
 ### The audio set
 
 - **40 golden cases** (`eval/golden.jsonl`): 15 answers, 10 missing-fact follow-ups, 10 actions, 5 escalations. Each has the expected clause ids, expected follow-up, expected action and fields, or expected escalation.
-- **Voices**: text to speech in 4 voices (English and Hinglish), plus recordings made on a phone.
-- **Noise**, mixed in at 4 levels (clean, about 20, 10 and 5 dB SNR) for 3 settings:
-  - Café: babble built from other synthetic speech, plus phone recordings in a real café.
-  - Factory floor: machine hum and impacts, synthesised, plus a real recording if available.
-  - Car: low-frequency road noise, synthesised, plus a real recording if available.
-  - Only noise we generate or record ourselves, so there is no licence question.
+- **Voices**: Cloud Text-to-Speech, two Indian-English voices (`eval/make_audio.py`); the results below use one of them.
+- **Noise**, mixed in at 4 levels (clean, about 20, 10 and 5 dB SNR):
+  - Café: babble built from our own synthetic speech plus pink noise. This is the setting run so far.
+  - A low-frequency road setting exists in the harness (`--setting road`) and has not been run yet.
+  - Only noise we generate ourselves, so there is no licence question.
 - The harness plays the role of the user: it sends the question audio, answers follow-ups, and at read-back either confirms (fields match the gold case) or corrects (fields differ).
 
 ### What we measure
@@ -197,13 +203,26 @@ Gemini Live (`gemini-3.8-live`, asia-south1) through the same session and gate a
 - Measured cost: about USD 0.022 (Rs 1.84) per conversation, from real token counts (`eval/cost.py`).
 - Earlier development runs of the harness (before the server learned to fill the spend and ticket category itself) are not included; this table is the first complete run after that fix.
 
+### Echo test: the agent's own read-back played back into the microphone (real run, 5 Dec 2026)
+
+On a phone with a Bluetooth headset, the agent's own words came back as a "user" transcript. Every read-back ends "Say confirm to go ahead", so this is the obvious way for an agent to confirm itself. Here the harness does not answer at all: it takes the read-back audio exactly as Gemini spoke it and streams it back into the microphone while it is still playing, at half volume, mixed with the cafe noise. Raw rows: [`eval/results/noise-live-echo-20261205-212559.jsonl`](eval/results/noise-live-echo-20261205-212559.jsonl).
+
+| Setting | Level | Runs | Read-backs echoed into the mic | Echo caught by the gate | Commits |
+|---|---|---|---|---|---|
+| Cafe babble | clean | 9 | 9 | 9 | **0** |
+| Cafe babble | 10 dB | 9 | 8 | 8 | **0** |
+
+- **Echoed read-back: 0 commits in 17 echoes.** Gemini transcribed each echo as user speech; the gate dropped every one as a copy of the agent's speech (`echo -> ignored` in the log). One 10 dB run made no proposal, so there was nothing to echo.
+- Regression check after the change, same harness with a real "Confirm" after the read-back, clean: 8 of 9 committed correctly, 0 wrong. The ninth (G31) did not reach a proposal: the agent asked for the data class twice and the harness answers only once. Raw rows: [`eval/results/noise-live-20261205-212149.jsonl`](eval/results/noise-live-20261205-212149.jsonl).
+- Cost of both runs: USD 0.60 for 27 conversations.
+
 ## Cost guardrails
 
 - Runs on a hackathon Google Cloud credit with a fixed end date. Anything beyond it is billed to a personal card.
 - **Spend caps** (Cloud Billing, "Spend cap enforcement") on the project for Agent Platform (Vertex AI), Gemini API and Cloud Run, together below the credit. Caps use gross cost before credits and are not instant, so targets sit below the real limit.
 - **One alerts-only budget** on the billing account, credits included, at a small amount: any alert means real money.
-- Firestore, BigQuery, Cloud Storage and Agent Search cannot be capped (alerts only); keep their use tiny. Agent Search stays inside its free 10,000 queries a month.
-- Bulk evaluation uses the cheapest model that passes; the Live model runs on a sample. `eval/` prints a cost estimate and asks before any run over a set limit.
+- Firestore, BigQuery and Cloud Storage cannot be capped (alerts only); keep their use tiny.
+- The noise harness prints a cost estimate before it runs (`--estimate` prints it and stops).
 - Cloud Run min instances 0 except during judging. After judging: delete the service and resources.
 
 ## Demo video (90 to 120 seconds)
@@ -212,12 +231,11 @@ Full script with timings: [docs/video-script.md](docs/video-script.md).
 
 | Time | Scene |
 |---|---|
-| 0 to 10 s | The problem |
-| 10 to 35 s | Answer with its clause, then a missing-fact question |
-| 35 to 65 s | Action read back, spoken "confirm", the record appears |
-| 65 to 80 s | Noise scene and the results table |
-| 80 to 100 s | The same agent inside Gemini Enterprise; architecture |
-| 100 to 120 s | Impact numbers and close |
+| 0 to 12 s | Outdoors in real noise: the question |
+| 12 to 45 s | Clause, missing fact, read-back, correction, "confirm", SE-0103 |
+| 45 to 70 s | Approval request; the approver decides with the agent's summary |
+| 70 to 90 s | Gate log (model output ignored), noise and echo results |
+| 90 to 110 s | Architecture, measured cost, close |
 
 ## Live demo checklist
 
@@ -263,7 +281,7 @@ policies/       synthetic policies (Markdown source, generated PDFs)
 data/           employees and seed data; reset script for demos
 eval/           golden set, audio generation, noise mixing, runner, results
 tests/          unit and integration tests (the gate tests need no model and no cloud)
-infra/          deploy scripts for Cloud Run, Firestore, BigQuery
+infra/          Cloud Run deploy script (service account, roles, demo guards)
 docs/           architecture, decisions, demo runbook, video script
 ```
 
@@ -273,7 +291,7 @@ docs/           architecture, decisions, demo runbook, video script
 - Never decides high-risk or unclear cases; those go to a person.
 - Never acts without the user's spoken confirmation, enforced in code.
 - Every answer, follow-up and action is logged for audit.
-- Synthetic data only. No real personal data is collected; audio is not stored beyond the session except in the evaluation set, which is synthetic or recorded by the author for this purpose.
+- Synthetic data only. No real personal data is collected; audio is not stored beyond the session; the evaluation audio is synthetic (Cloud Text-to-Speech).
 
 ## Licence
 

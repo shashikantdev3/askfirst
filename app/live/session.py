@@ -7,6 +7,10 @@ Routing rules (the heart of "the model cannot confirm"):
 - Confirm / cancel button from the user's page              -> gate.on_button_confirm / cancel
 - Typed text from the page                                  -> model only, never the gate
 A proposal becomes voice-confirmable when the model's turn that carried the read-back ends.
+
+Echo defence: the session knows when the agent's audio is playing on the client (it sends it, at
+a fixed rate) and what the agent said recently, and passes both to the gate with every user
+utterance. See ConfirmationGate.on_user_transcript.
 """
 
 from __future__ import annotations
@@ -15,6 +19,8 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -45,6 +51,10 @@ EmitAudio = Callable[[bytes], Awaitable[None]]
 
 CLAUSE_IN_SPEECH = re.compile(r"\b(PRC|DSH|TRV)[\s\-.]*(\d+(?:\s*(?:\.|point)\s*\d+)?)", re.I)
 MIN_READ_BACK_CHARS = 20  # the model must have said something after proposing
+AGENT_AUDIO_BYTES_PER_SECOND = 24_000 * 2  # Gemini Live speaks 24 kHz, 16-bit mono PCM
+ECHO_TAIL_SECONDS = 0.7  # a speaker's echo and the room keep going a little after playback
+RECENT_AGENT_SECONDS = 45.0  # how far back an echo is compared with the agent's speech
+REPEAT_SECONDS = 2.5  # ADK can resend a finished user transcript; the same text again is dropped
 
 # Gate outcomes the model is told about, so it can tell the user.
 TELL_MODEL = {
@@ -59,6 +69,7 @@ TELL_MODEL = {
     Outcome.EXPIRED,
     Outcome.STALE_CONFIRM,
     Outcome.NEEDS_APPROVER,
+    Outcome.SPOKE_OVER_AGENT,
 }
 
 
@@ -120,6 +131,11 @@ class LiveSession:
         self._said_since_propose = 0
         self._last_search: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
+        self.clock = time.monotonic
+        self.agent_audio_until = 0.0  # when the client will finish playing the agent's audio
+        self._user_started: float | None = None
+        self._agent_said: deque[tuple[float, str]] = deque(maxlen=20)
+        self._last_user: tuple[float, str] = (float("-inf"), "")
 
     # ------------------------------------------------------------------ tools for the model
 
@@ -291,8 +307,13 @@ class LiveSession:
     async def _on_event(self, event) -> None:
         match event:
             case AgentAudio(data=data):
+                now = self.clock()
+                seconds = len(data) / AGENT_AUDIO_BYTES_PER_SECOND
+                self.agent_audio_until = max(now, self.agent_audio_until) + seconds
                 await self.emit_audio(data)
             case UserTranscript(text=text, finished=finished):
+                if not self._user_buf and text:
+                    self._user_started = self.clock()
                 self._user_buf = merge_fragment(self._user_buf, text or "", finished)
                 await self.emit(
                     {"type": "transcript", "role": "user", "text": self._user_buf, "final": False}
@@ -331,6 +352,8 @@ class LiveSession:
                     )
                 await self.emit({"type": "turn_complete", "idle": idle})
             case Interrupted():
+                # The client drops its queued audio on this event.
+                self.agent_audio_until = min(self.agent_audio_until, self.clock())
                 await self._flush_agent()
                 await self.emit({"type": "interrupted"})
             case Usage(data=data):
@@ -338,18 +361,41 @@ class LiveSession:
             case LinkError(message=message, fatal=fatal):
                 await self.emit({"type": "error", "message": message, "fatal": fatal})
 
+    def recent_agent_speech(self) -> str:
+        cutoff = self.clock() - RECENT_AGENT_SECONDS
+        said = [t for at, t in self._agent_said if at >= cutoff]
+        return " ".join([*said, self._agent_buf])
+
+    def began_during_agent_audio(self, started: float | None) -> bool:
+        return started is not None and started < self.agent_audio_until + ECHO_TAIL_SECONDS
+
     async def _flush_user(self) -> None:
         text, self._user_buf = self._user_buf.strip(), ""
+        started, self._user_started = self._user_started, None
         if not text:
             return
-        await self.emit({"type": "transcript", "role": "user", "text": text, "final": True})
-        result = self.gate.on_user_transcript(self.session_id, text)
+        now = self.clock()
+        last_at, last_text = self._last_user
+        if text == last_text and now - last_at < REPEAT_SECONDS:
+            return  # the same turn delivered twice, not the user speaking twice
+        self._last_user = (now, text)
+        result = self.gate.on_user_transcript(
+            self.session_id,
+            text,
+            agent_speech=self.recent_agent_speech(),
+            during_agent_audio=self.began_during_agent_audio(started),
+        )
+        event = {"type": "transcript", "role": "user", "text": text, "final": True}
+        if result.outcome is Outcome.ECHO:
+            event["echo"] = True
+        await self.emit(event)
         await self._after_gate(result, via="voice")
 
     async def _flush_agent(self) -> None:
         text, self._agent_buf = self._agent_buf.strip(), ""
         if not text:
             return
+        self._agent_said.append((self.clock(), text))
         self.gate.on_model_output(self.session_id, text)
         await self.emit(
             {
@@ -363,6 +409,16 @@ class LiveSession:
 
     async def _after_gate(self, result: GateResult, via: str) -> None:
         if result.outcome is Outcome.IGNORED:
+            return
+        if result.outcome is Outcome.ECHO:
+            await self.emit(
+                {
+                    "type": "gate",
+                    "outcome": str(result.outcome),
+                    "message": "Echo of the agent's own voice. Ignored.",
+                    "via": via,
+                }
+            )
             return
         closed = (Outcome.CANCELLED, Outcome.COMMITTED, Outcome.SUBMITTED_FOR_APPROVAL)
         if result.action_id == self._awaiting_read_back and result.outcome in closed:

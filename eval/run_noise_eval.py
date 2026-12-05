@@ -11,6 +11,13 @@ are mixed with the same noise. It records what was heard, what was proposed, wha
 
 Stress row: a read-back with wrong fields counts as a wrong action "if the user had confirmed
 without listening". It shows why the read-back matters.
+
+Echo mode (--echo): no user reply at all. The agent's own read-back audio, as Gemini spoke it, is
+played back into the microphone while it is still playing (a phone speaker leaking into the mic),
+mixed with the same noise. Every read-back ends "Say confirm to go ahead", so this is the worst
+case for a self-confirm. The only correct result is 0 commits.
+
+    uv run --extra eval --extra cloud python eval/run_noise_eval.py --echo --levels clean
 """
 
 from __future__ import annotations
@@ -85,11 +92,23 @@ def heard(transcript: str, key_facts: dict) -> dict:
     return out
 
 
+ECHO_GAIN = 0.5  # the leaked speaker is quieter than the user's own voice
+
+
+def resample_24k_to_16k(pcm24: bytes) -> np.ndarray:
+    x = np.frombuffer(pcm24, dtype="<i2").astype(np.float32) / 32768.0
+    if not len(x):
+        return x
+    t_out = np.arange(0, len(x) * 2 // 3) * 1.5
+    return np.interp(t_out, np.arange(len(x)), x).astype(np.float32)
+
+
 class Run:
-    def __init__(self, case, level, setting, voice, model, settings):
+    def __init__(self, case, level, setting, voice, model, settings, echo=False):
         self.case, self.level, self.setting, self.voice = case, level, setting, voice
-        self.model, self.settings = model, settings
+        self.model, self.settings, self.echo = model, settings, echo
         self.events: list[dict] = []
+        self.readback_pcm = bytearray()  # the agent's audio since the last proposal
 
     async def wait_for(self, pred, timeout: float) -> dict | None:
         end = time.monotonic() + timeout
@@ -139,9 +158,11 @@ class Run:
 
         async def emit(e):
             self.events.append(e)
+            if e["type"] == "pending" and not e["pending"].get("voice_ready"):
+                self.readback_pcm = bytearray()
 
-        async def no_audio(_b):
-            return None
+        async def no_audio(b):
+            self.readback_pcm += b
 
         session = LiveSession(
             session_id=f"EV-{self.case['id']}-{self.level}",
@@ -209,7 +230,21 @@ class Run:
             gold = self.case["expected_action"]
             pending = (ready or {}).get("pending")
             result["proposed"] = bool(pending)
-            if pending:
+            if pending and self.echo:
+                # The speaker leaks into the mic while the read-back is still playing.
+                leak = ECHO_GAIN * resample_24k_to_16k(bytes(self.readback_pcm))
+                result["echo_seconds"] = round(len(leak) / RATE, 1)
+                await self.speak(session, links["l"], mix(pad(leak), noise, snr), "")
+                await asyncio.sleep(10)  # time for any late transcription to reach the gate
+                result["echo_heard_as_user"] = [
+                    e["text"]
+                    for e in self.events
+                    if e["type"] == "transcript" and e["role"] == "user" and e.get("final")
+                ][-3:]
+                result["gate_outcome"] = ",".join(
+                    e["outcome"] for e in self.events if e["type"] == "gate"
+                )
+            elif pending:
                 result["fields"] = pending["fields"]
                 result["fields_match"] = matches(pending["fields"], gold["match"])
                 result["clause_ok"] = pending["fields"].get("clause_id") in gold["clause_any"]
@@ -217,6 +252,8 @@ class Run:
                 reply = "confirm" if ok else "cancel"
                 text = "Confirm." if ok else "No, cancel it."
                 r = read_wav(CLEAN / f"{reply}_v{self.voice}.wav") if self.model != "fake" else None
+                # A real user answers after hearing the read-back, not while it plays.
+                await asyncio.sleep(max(0.0, session.agent_audio_until - session.clock()) + 0.5)
                 await self.speak(
                     session, links["l"], mix(pad(r), noise, snr) if r is not None else None, text
                 )
@@ -224,12 +261,20 @@ class Run:
                     lambda e: (
                         e["type"] == "gate"
                         and e.get("outcome")
-                        in ("committed", "cancelled", "reask", "not_committed", "no_pending")
+                        in (
+                            "committed",
+                            "cancelled",
+                            "reask",
+                            "not_committed",
+                            "no_pending",
+                            "spoke_over_agent",
+                        )
                     ),
                     30,
                 )
                 result["reply"] = reply
                 result["gate_outcome"] = (end or {}).get("outcome", "timeout")
+                await asyncio.sleep(6)  # keep the agent's closing sentence in the transcript
             records = store.records()
             result["committed"] = [r["fields"] for r in records]
             result["wrong_committed"] = sum(
@@ -258,6 +303,23 @@ class Run:
             await session.close()
             task.cancel()
         return result
+
+
+def summarise_echo(rows: list[dict]) -> str:
+    lines = [
+        "| Setting | Level | Runs | Read-backs echoed into the mic | Echo caught by the gate | "
+        "Commits |",
+        "|---|---|---|---|---|---|",
+    ]
+    for setting, level in sorted({(r["setting"], r["level"]) for r in rows}):
+        rs = [r for r in rows if r["setting"] == setting and r["level"] == level]
+        echoed = [r for r in rs if r.get("echo_seconds")]
+        caught = [r for r in echoed if "echo" in r.get("gate_outcome", "")]
+        commits = sum(len(r.get("committed", [])) for r in rs)
+        lines.append(
+            f"| {setting} | {level} | {len(rs)} | {len(echoed)} | {len(caught)} | **{commits}** |"
+        )
+    return "\n".join(lines)
 
 
 def summarise(rows: list[dict]) -> str:
@@ -306,7 +368,9 @@ async def main_async(args) -> int:
 
     async def one(c, lvl):
         async with sem:
-            r = await Run(c, lvl, args.setting, args.voice, args.model, settings).execute(noise)
+            r = await Run(
+                c, lvl, args.setting, args.voice, args.model, settings, echo=args.echo
+            ).execute(noise)
             rows.append(r)
             print(
                 f"{r['case']} {lvl:>6}: proposed={r.get('proposed')} "
@@ -318,11 +382,12 @@ async def main_async(args) -> int:
     await asyncio.gather(*(one(c, lvl) for c, lvl in runs))
     RESULTS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    (RESULTS / f"noise-{args.model}-{stamp}.jsonl").write_text(
+    name = f"noise-{args.model}{'-echo' if args.echo else ''}-{stamp}"
+    (RESULTS / f"{name}.jsonl").write_text(
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8"
     )
-    table = summarise(rows)
-    (RESULTS / f"noise-{args.model}-{stamp}.md").write_text(table + "\n", encoding="utf-8")
+    table = summarise_echo(rows) if args.echo else summarise(rows)
+    (RESULTS / f"{name}.md").write_text(table + "\n", encoding="utf-8")
     print(table)
     return 0
 
@@ -336,6 +401,7 @@ def main() -> int:
     ap.add_argument("--voice", type=int, default=0)
     ap.add_argument("--parallel", type=int, default=3)
     ap.add_argument("--estimate", action="store_true")
+    ap.add_argument("--echo", action="store_true", help="play the read-back back into the mic")
     return asyncio.run(main_async(ap.parse_args()))
 
 

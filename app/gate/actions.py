@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from enum import StrEnum
 from typing import Annotated, Literal
 
@@ -88,6 +89,19 @@ def _clean(text: str) -> str:
     return text.strip().rstrip(".!?;, ")
 
 
+_SUBJECT_LEAD = re.compile(
+    r"^\s*(?:an?\s+)?(?:approval\s+request|request\s+for\s+approval|approval|request)"
+    r"(?:\s+(?:for|of|on|about))?\s*[:,-]?\s*",
+    re.I,
+)
+
+
+def _subject(text: str) -> str:
+    """'Approval request for Brightline Tools invoice' -> 'Brightline Tools invoice'."""
+    out = _SUBJECT_LEAD.sub("", _clean(text)) or _clean(text)
+    return out[:1].upper() + out[1:]
+
+
 def spell(name: str) -> str:
     letters = [c.upper() for c in name if c.isalnum()]
     return "-".join(letters)
@@ -125,19 +139,20 @@ def read_back(
     else:
         a: ApprovalRequestFields = fields  # type: ignore[assignment]
         amount = (
-            f" for {rupees_in_words(a.amount_inr)}, {format_inr(a.amount_inr)} rupees,"
+            f", {rupees_in_words(a.amount_inr)}, {format_inr(a.amount_inr)} rupees"
             if a.amount_inr
             else ""
         )
         approver = (people or {}).get(a.approver_id, a.approver_id)
+        # The summary is on the card and goes to the approver; the read-back stays short.
         body = (
-            f"Send an approval request to {approver}{amount} about {a.subject}:"
-            f" {_clean(a.summary)}. Under clause {a.clause_id}. The approver decides, not me."
+            f"Send an approval request to {approver}: {_subject(a.subject)}{amount}."
+            f" Under clause {a.clause_id}. The approver decides, not me."
         )
     return f"{body} Say confirm to go ahead, or tell me what to change."
 
 
-_DIGITS = __import__("re").compile(r", [0-9][0-9,]* rupees")
+_DIGITS = re.compile(r", [0-9][0-9,]* rupees")
 
 
 def spoken(read_back_text: str | None) -> str | None:

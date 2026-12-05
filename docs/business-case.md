@@ -22,7 +22,7 @@ Mid-size manufacturers run on approval limits, vendor rules, data-sharing rules 
 
 ## Why it would be adopted
 
-- **It is where people already are.** A phone link for voice, and the same agent inside the Gemini Enterprise app for people at a desk. No new app to install.
+- **It is where people already are.** A phone link for voice, with no new app to install. A text channel for the Gemini Enterprise app, for people at a desk, is built and tested offline but not yet deployed.
 - **Policy owners keep control.** Policies are Markdown files with clause ids, owned by Finance, the DPO and HR. Changing a limit is a reviewed text change, not a prompt change.
 - **Risk stays with people.** The model never approves anything. Medium-risk actions need the user's own confirmation; high-risk ones go to a named approver.
 - **Auditable by default.** Every decision lands in BigQuery with the clause ids and the confirmation source (voice transcription or button).
@@ -55,7 +55,9 @@ Measured from the API's usage metadata in our eval runs, at list prices (USD 1 =
 | Channel | Conversations measured | Avg input tokens | Avg output tokens | Avg cost (USD) | Avg cost (INR) | Source |
 |---|---|---|---|---|---|---|
 | Voice (Gemini Live, `gemini-3.8-live`), one action with read-back and confirm | 36 | about 14,300 text + 1,100 audio | about 700 text + 370 audio | 0.022 | about 1.84 | `eval/results/noise-live-20261205-154902.jsonl` via `eval/cost.py` |
-| Text (Agent Engine, `gemini-3.1-flash-lite`) | not yet run | | | | | `eval/results/` |
+| Voice, echo test (read-back played back into the mic; no commit) | 18 | about 14,100 text + 1,300 audio | about 780 text + 400 audio | 0.023 | about 1.93 | `eval/results/noise-live-echo-20261205-212559.jsonl` via `eval/cost.py` |
+
+The text channel (an ADK agent for Agent Engine and Gemini Enterprise) is not deployed yet, so it has no measured cost and none is claimed.
 
 List prices used for the calculation are in `docs/decisions.md` with the date they were checked.
 

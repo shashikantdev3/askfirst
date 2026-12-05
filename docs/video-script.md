@@ -1,25 +1,27 @@
-# Demo video script (target 110 seconds, hard limit 120)
+# Demo video script (about 110 seconds, hard limit 120)
 
-Recorded from a clean reset (`uv run python data/reset.py --url <service-url> --code <code>`), signed in as Asha Kulkarni (E101, maintenance manager, Pune). Screen: the AskFirst page on the left, the approver page in a second tab. Narration is Dev's voice; on-screen speech is the live agent. Captions on, because judges may watch muted.
+Recorded from a clean reset (`uv run python data/reset.py --url <service-url> --code <code>`), signed in as Asha Kulkarni (E101, maintenance manager, Pune plant). Spoken lines in quotes are said live to the deployed app; the agent's lines are whatever it actually says on the take. Captions on throughout (judges may watch muted). No music under outdoor speech.
 
-Numbers in brackets are placeholders filled only from real runs (`eval/results/`), never guessed.
+Every number on screen comes from a file in this repo: the noise and echo tables in the README (`eval/results/`), the cost from `eval/cost.py`.
 
-| Time | Picture | Sound |
+| Time | Picture | Sound and captions |
 |---|---|---|
-| 0:00 to 0:10 | Title card: "AskFirst. Asks before it answers. Asks before it acts." Then a policy PDF scrolling. | Narration: "Employees make spend and data calls every day against policies they have not read. Chat assistants answer, but they guess, and they cannot act safely." |
-| 0:10 to 0:22 | Live page. Asha taps the mic. | Asha: "Can I approve a 4.2 lakh invoice from Brightline Tools?" Agent: "No. A manager can approve up to two lakh, under clause PRC 2.2. Above your exception ceiling it goes to Ravi Menon, clause PRC 5.1." Clause cards light up. |
-| 0:22 to 0:35 | Same page. | Asha: "Is a spend exception allowed for a 2.3 lakh Deccan Hydraulics order?" Agent: "Why is it urgent: a line stoppage, a safety risk, or a delivery due within 7 days?" Caption: "Missing fact: it asks instead of guessing." |
-| 0:35 to 0:55 | Pending-action card with the read-back and the 60 s bar. | Asha: "The hydraulic pump on press line 2 failed, the line is down. Log it." Agent reads back: "Log a spend exception: two lakh thirty thousand rupees, to Deccan Hydraulics... Say confirm to go ahead." The card shows Rs 2,30,000. Asha: "Confirm." Card turns to "Done: SE-0103". |
-| 0:55 to 1:05 | Debug view: the gate log. Split with a terminal running the self-confirming model test. | Narration: "Only her own voice, or her own click, can commit. A model that says 'confirmed' to itself is logged and ignored." Highlight the "model_output: ignored" rows. |
-| 1:05 to 1:18 | Phone, outdoors on a busy road, then the results table. | Asha (on the road): "Confirm." Narration: "In 36 spoken test runs with cafe noise down to 5 dB, AskFirst asked again 4 times and committed 0 wrong actions." Table with the "0" column highlighted and the stress row visible. |
-| 1:18 to 1:38 | Gemini Enterprise app with the AskFirst agent, then the architecture diagram from the README. | Typed: "Can I share our cost sheet with a client in Germany?" Agent answers with clause DSH 2.2 and asks whether they have an NDA. Narration: "The same agent runs inside Gemini Enterprise on Agent Engine. Typed chat never commits: actions are confirmed on the AskFirst page, through the same gate." Diagram: Gemini Live, ADK, Agent Search, Firestore, BigQuery. |
-| 1:38 to 1:50 | Approver page: request AR-0021 with the case-summariser's summary; Ravi clicks Approve. Then the closing card. | Narration: "High-risk cases go to a person, with a summary. Every step is in the BigQuery audit log. About Rs 2 per conversation, measured. AskFirst: it asks first." |
+| 0:00 to 0:12 | The presenter outdoors with real road or workshop noise, phone in hand, AskFirst open. | Presenter: "Press line two just stopped. I need a pump today, but it's 2.3 lakh. Am I even allowed?" Caption: "Larkspur Components is a fictional company. All data is synthetic." |
+| 0:12 to 0:45 | Phone screen recording (or laptop), runbook steps 2 to 5. Clause cards light up; the action card sits above the mic. | Asha: "Is a spend exception allowed for a 2.3 lakh Deccan Hydraulics order?" Agent cites PRC 4.2 and asks why it is urgent. Caption: **"Cites the clause"**, then **"Asks for the missing fact"**. Asha: "The hydraulic pump on press line 2 failed, the line is down. Log it." Agent reads back "two lakh thirty thousand rupees, to Deccan Hydraulics..." Caption: **"Reads back before acting"**. Asha: "No wait, the amount is 2.4 lakh." New read-back with 2,40,000 on the card. Asha, after the read-back has finished: "Confirm." Card: "Done: SE-0103". Caption: **"Nothing happens until you confirm"**. |
+| 0:45 to 1:10 | Asha raises the approval request, then cut to the approver page (`/approver?as=E201`). | Asha: "Raise an approval request for the 4.2 lakh Brightline invoice." Short read-back to Ravi Menon; "Confirm."; "Sent to the approver: AR-0021". Approver page: AR-0021 with the case-summariser's summary; Ravi clicks Approve. VO: "Above Asha's limit, AskFirst does not decide. A person made the call." |
+| 1:10 to 1:30 | Debug view (`?debug=1`): the gate log. Then the README results tables. | Highlight `model_output -> ignored` rows and `commit / user_audio_transcription`. VO: "Only the user's own voice or own click can commit. What the model says is logged and ignored." README: "36 noisy tests, 0 wrong actions". 5 s shot: a struck-through echo bubble and `echo -> ignored (copy of the agent's own speech)` in the log; caption **"Its own voice, echoed back 17 times: 0 commits"**. |
+| 1:30 to 1:50 | Architecture diagram from the README, then the closing card. | VO: "Gemini Live and Google ADK on Vertex AI, served from Cloud Run, actions in Firestore, every decision audited in BigQuery. About Rs 1.84 per conversation, measured." Closing card: **"AskFirst. Ask first, act safely, even on a noisy shop floor."** |
 
-If the Gemini Enterprise scene is not available (licence), replace 1:18 to 1:38 with the Agent Engine agent answering in the ADK web UI, plus the diagram, and say "registered for Gemini Enterprise" only if it actually is.
+## Takes that need care
+
+- **Say "Confirm" only after the read-back has finished.** Since the echo fix, a confirm spoken over the agent's audio is not accepted and the agent asks again. That is correct, but it costs a second take.
+- **"No wait, 2.4 lakh"** is a correction: the gate holds, the agent proposes again and reads back 2,40,000. Asha's exception ceiling is 2,50,000, so it stays hers to confirm.
+- **References** after a clean reset: the first spend exception is SE-0103 and the first approval request AR-0021. Reset before every full take.
+- **The echo shot**: play a read-back on the phone speaker near the laptop mic, or show the echo row from the eval (`eval/results/noise-live-echo-20261205-212559.md`). Do not stage anything the log does not show.
 
 ## Recording checklist
 
-- Wired or good Bluetooth headset; mic level checked.
+- Wired or good Bluetooth headset for the in-app lines; the outdoor opening can use the phone mic.
 - Reset before each take; record each scene separately, edit in order.
-- Noise scene: record the phone screen and the street at once (second phone or screen recording plus a short street clip).
+- Outdoor scene: real noise, no music under speech.
 - Keep the raw takes; the jury round may ask.

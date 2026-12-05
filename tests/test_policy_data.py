@@ -221,3 +221,56 @@ def test_complete_fields_fills_only_safe_defaults(directory):
     assert ar == {"amount_inr": 5}
     ar = directory.complete_fields("request_approval", {"subject": "Tooling invoice"})
     assert ar["summary"] == "Tooling invoice"
+
+
+def test_third_exception_in_a_quarter_goes_to_an_approver(directory):
+    """PRC-4.4 from the live register: two logged this quarter, the third needs a director."""
+    from app.gate import ConfirmationGate, MemoryAudit, MemoryStore, Outcome
+
+    store = MemoryStore()
+    now = 1796471853.0  # 5 Dec 2026, Q4
+    d = directory.with_store(store, clock=lambda: now)
+    gate = ConfirmationGate(
+        store, MemoryAudit(), get_employee=d.employee, tier_rule=d.tier_rule, clock=lambda: now
+    )
+    fields = {
+        "vendor": "Deccan Hydraulics",
+        "amount_inr": 60000,
+        "category": "hydraulic spares",
+        "justification": "Line down",
+        "clause_id": "PRC-4.2",
+    }
+    for i in range(2):
+        more = {**fields, "amount_inr": 60000 + i}
+        p = gate.propose(f"S{i}", "E101", "log_spend_exception", more)
+        gate.mark_read_back(f"S{i}", p.action_id)
+        assert gate.on_user_transcript(f"S{i}", "confirm").outcome is Outcome.COMMITTED
+    assert d.employee_view("E101")["exceptions_left_this_quarter"] == 0
+    third = gate.propose("S9", "E101", "log_spend_exception", {**fields, "amount_inr": 60009})
+    assert third.outcome is Outcome.NEEDS_APPROVER
+    assert len(store.records()) == 2
+
+
+def test_exception_count_is_per_quarter_and_per_person(directory):
+    from app.policy.directory import exceptions_logged
+
+    q4 = 1796471853.0  # 5 Dec 2026
+    rec = {"employee_id": "E101", "kind": "log_spend_exception", "status": "logged"}
+    rows = [
+        {**rec, "committed_at": q4 - 86400},
+        {**rec, "committed_at": 1790000000.0},  # 22 Sep 2026, Q3
+        {**rec, "employee_id": "E103", "committed_at": q4},
+    ]
+    assert exceptions_logged(rows, "E101", q4) == 1
+
+
+def test_seed_tells_the_prc_4_4_story():
+    """Meera (E103) has used both exceptions this quarter in the seed; Asha (E101) has none."""
+    import json
+
+    from app.config import ROOT
+
+    seed = json.loads((ROOT / "data" / "seed.json").read_text(encoding="utf-8"))["records"]
+    meera = [r for r in seed if r["employee_id"] == "E103" and r["kind"] == "log_spend_exception"]
+    assert len(meera) == 2
+    assert not [r for r in seed if r["employee_id"] == "E101"]

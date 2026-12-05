@@ -419,3 +419,55 @@ def test_spoken_read_back_says_amount_once(gate):
     text = gate.propose("S1", "E101", "log_spend_exception", SPEND).read_back
     assert "4,20,000" in text  # screen
     assert "4,20,000" not in spoken(text) and "four lakh twenty thousand rupees" in spoken(text)
+
+
+# ---------------------------------------------------------------- echo defence
+
+
+def test_echoed_read_back_never_commits(gate, store, audit):
+    """A phone speaker leaking into the mic: the read-back comes back as a user transcript."""
+    p = propose_and_read_back(gate)
+    for heard in (p.read_back, "Say confirm to go ahead, or tell me what to change."):
+        result = gate.on_user_transcript("S1", heard)
+        assert result.outcome is Outcome.ECHO
+    assert store.records() == []
+    assert store.open_pending("S1") is not None  # still waiting for the real user
+    echoes = [r for r in audit.rows() if r["event"] == "echo"]
+    assert len(echoes) == 2 and all(r["outcome"] == "ignored" for r in echoes)
+
+
+def test_echo_of_recent_agent_speech_is_dropped(gate, store, audit):
+    propose_and_read_back(gate)
+    said = "To raise an approval request, I need to know the reason for this purchase."
+    result = gate.on_user_transcript("S1", said, agent_speech=said)
+    assert result.outcome is Outcome.ECHO
+    assert store.records() == []
+
+
+def test_confirm_while_agent_audio_plays_is_held(gate, store, audit):
+    propose_and_read_back(gate)
+    held = gate.on_user_transcript("S1", "Confirm.", during_agent_audio=True)
+    assert held.outcome is Outcome.SPOKE_OVER_AGENT
+    assert "confirm again" in held.message
+    assert store.records() == []
+    assert [r["reason"] for r in audit.rows() if r["event"] == "echo"] == [
+        "said while the agent's audio was playing"
+    ]
+    # the real user, after the agent stopped
+    assert gate.on_user_transcript("S1", "Confirm.").outcome is Outcome.COMMITTED
+
+
+def test_cancel_while_agent_audio_plays_still_cancels(gate, store):
+    propose_and_read_back(gate)
+    result = gate.on_user_transcript("S1", "no, cancel it", during_agent_audio=True)
+    assert result.outcome is Outcome.CANCELLED
+    assert store.records() == []
+
+
+@pytest.mark.parametrize(
+    "fragment", ["say confirm", "confirm to go ahead", "go ahead and confirm it now please"]
+)
+def test_read_back_fragments_never_commit(gate, store, fragment):
+    propose_and_read_back(gate)
+    assert not gate.on_user_transcript("S1", fragment).committed
+    assert store.records() == []

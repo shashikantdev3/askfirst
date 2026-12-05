@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import difflib
 import json
-from dataclasses import dataclass
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -18,18 +21,55 @@ from app.gate.actions import ActionKind, SpendExceptionFields, Tier
 
 DATA_DIR = ROOT / "data"
 MAX_EXCEPTIONS_PER_QUARTER = 2  # PRC-4.4
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def quarter_of(ts: float) -> tuple[int, int]:
+    """Calendar quarter (year, 0 to 3) of a timestamp, in India time."""
+    t = datetime.fromtimestamp(ts, IST)
+    return t.year, (t.month - 1) // 3
+
+
+def exceptions_logged(records: Iterable[dict[str, Any]], employee_id: str, now: float) -> int:
+    """Spend exceptions this employee logged in the current calendar quarter (PRC-4.4)."""
+    quarter = quarter_of(now)
+    return sum(
+        1
+        for r in records
+        if r.get("employee_id") == employee_id
+        and r.get("kind") == str(ActionKind.LOG_SPEND_EXCEPTION)
+        and r.get("status") == "logged"
+        and quarter_of(float(r.get("committed_at") or 0)) == quarter
+    )
 
 
 @dataclass(frozen=True)
 class Directory:
     employees: dict[str, dict[str, Any]]
     vendors: dict[str, dict[str, Any]]  # keyed by canonical name
+    # Counts this quarter's spend exceptions in the live register; set by with_store().
+    logged_exceptions: Callable[[str], int] | None = field(default=None, compare=False, repr=False)
+
+    def with_store(self, store: Any, clock: Callable[[], float] = time.time) -> Directory:
+        """The same directory, with exception counts read from the action register, so PRC-4.4
+        holds for exceptions logged today, not only for the figure in employees.json."""
+        return replace(
+            self, logged_exceptions=lambda eid: exceptions_logged(store.records(), eid, clock())
+        )
 
     # ------------------------------------------------------------ employees
 
     def employee(self, employee_id: str) -> dict[str, Any] | None:
         emp = self.employees.get((employee_id or "").strip().upper())
-        return dict(emp) if emp else None
+        if not emp:
+            return None
+        emp = dict(emp)
+        if self.logged_exceptions:
+            # The larger of the HR figure and the register: a missing record never lowers it.
+            emp["exceptions_used_this_quarter"] = max(
+                emp.get("exceptions_used_this_quarter", 0), self.logged_exceptions(emp["id"])
+            )
+        return emp
 
     def chain(self, employee_id: str) -> list[dict[str, Any]]:
         """The employee's reporting line upwards, nearest first."""

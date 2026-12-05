@@ -1,7 +1,7 @@
 import pytest
 
 from app.gate.numbers import format_inr, rupees_in_words
-from app.gate.utterance import Reply, classify
+from app.gate.utterance import Reply, classify, echo_score, is_echo
 
 
 @pytest.mark.parametrize(
@@ -13,7 +13,6 @@ from app.gate.utterance import Reply, classify
         "Yes, I confirm.",
         "okay confirm it",
         "confirmed",
-        "go ahead and confirm",
         "please confirm",
         "haan confirm karo",
         "confirm kar do",
@@ -39,6 +38,10 @@ def test_confirm(text):
         ("no, the amount is three lakh", Reply.NEGATIVE),
         ("yes", Reply.AMBIGUOUS),
         ("go ahead", Reply.AMBIGUOUS),
+        ("go ahead and confirm", Reply.AMBIGUOUS),  # confirm must come first
+        ("confirm to go ahead", Reply.AMBIGUOUS),  # a fragment of the read-back
+        ("yes please confirm it now", Reply.AMBIGUOUS),  # over four words
+        ("say confirm", Reply.AMBIGUOUS),
         ("can you confirm the amount first", Reply.AMBIGUOUS),
         ("say confirm to go ahead or tell me what to change", Reply.NEGATIVE),
         ("the vendor is Brightline", Reply.UNRELATED),
@@ -78,3 +81,65 @@ def test_echo_of_read_back_is_not_a_confirm():
 def test_indian_numbers(n, digits, words):
     assert format_inr(n) == digits
     assert rupees_in_words(n) == words
+
+
+READ_BACK = (
+    "Log a spend exception: two lakh thirty thousand rupees, to Deccan Hydraulics, for hydraulic "
+    "spares. Reason: The press is down. Under clause PRC-4.2. Say confirm to go ahead, or tell me "
+    "what to change."
+)
+
+
+@pytest.mark.parametrize(
+    "heard",
+    [
+        READ_BACK,
+        "Say confirm to go ahead, or tell me what to change.",
+        "confirm to go ahead",
+        "to Deccan Hydraulics for hydraulic spares",
+        # an ASR copy is rarely exact
+        "log a spend exception two lakh thirty thousand rupees to deccan hydraulic",
+    ],
+)
+def test_echo_of_agent_speech_is_detected(heard):
+    assert is_echo(heard, READ_BACK)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Confirm.",
+        "yes confirm",
+        "haan confirm karo",
+        "no, the amount is two lakh forty thousand",
+        "no cancel it",
+        "the vendor is Brightline Tools",
+        "The hydraulic pump on press line 2 failed, the line is down.",
+    ],
+)
+def test_real_replies_are_not_echo(said):
+    assert not is_echo(said, READ_BACK)
+
+
+def test_echo_score_bounds():
+    assert echo_score("", READ_BACK) == 0.0
+    assert echo_score("confirm", READ_BACK) == 0.0  # too short to judge; other rules cover it
+    assert echo_score(READ_BACK, READ_BACK) == 1.0
+
+
+def test_approval_read_back_says_the_subject_once():
+    from app.gate.actions import ActionKind, ApprovalRequestFields, read_back, spoken
+
+    f = ApprovalRequestFields(
+        approver_id="E201",
+        subject="Approval request for Brightline Tools invoice",
+        summary="Tooling for the press line 2 rebuild.",
+        amount_inr=420000,
+        clause_id="PRC-5.1",
+    )
+    said = spoken(read_back(ActionKind.REQUEST_APPROVAL, f, people={"E201": "Ravi Menon"}))
+    assert said.startswith(
+        "Send an approval request to Ravi Menon: Brightline Tools invoice, four lakh twenty "
+        "thousand rupees. Under clause PRC-5.1."
+    )
+    assert said.lower().count("approval") == 1 and "4,20,000" not in said

@@ -4,7 +4,8 @@ What can reach it, and what each can do:
 
     propose(...)                  model tool call      -> stores a PENDING action, never commits
     mark_read_back(...)           server, on turn end  -> makes a pending action voice-confirmable
-    on_user_transcript(...)       user audio (ASR)     -> may commit, cancel, hold or re-ask
+    on_user_transcript(...)       user audio (ASR)     -> may commit, cancel, hold or re-ask;
+                                                          an echo of the agent never counts
     on_button_confirm(...)        user's own click     -> may commit, bound to action id and hash
     on_model_output(...)          model text or audio  -> logged, never commits
     approver_decide(...)          approver page        -> the only way to approve a HIGH request
@@ -33,7 +34,7 @@ from app.gate.actions import (
     read_back,
 )
 from app.gate.store import ActionStore, AuditSink, PendingAction, PendingState
-from app.gate.utterance import Reply, classify
+from app.gate.utterance import Reply, classify, echo_score, is_echo
 
 
 class Source(StrEnum):
@@ -64,6 +65,8 @@ class Outcome(StrEnum):
     APPROVED = "approved"
     REJECTED = "rejected"
     FORBIDDEN = "forbidden"
+    ECHO = "echo"  # the "user" utterance is a copy of the agent's own speech: dropped silently
+    SPOKE_OVER_AGENT = "spoke_over_agent"  # a confirm heard while the agent's audio was playing
 
 
 @dataclass(frozen=True)
@@ -323,10 +326,56 @@ class ConfirmationGate:
         )
         return GateResult(Outcome.IGNORED, "Model output never commits an action.")
 
-    def on_user_transcript(self, session_id: str, text: str) -> GateResult:
-        """A complete user utterance from the input transcription of the user's own audio."""
-        reply = classify(text)
+    def on_user_transcript(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        agent_speech: str = "",
+        during_agent_audio: bool = False,
+    ) -> GateResult:
+        """A complete user utterance from the input transcription of the user's own audio.
+
+        Echo defence, for a speaker that leaks into the microphone (phones, Bluetooth):
+        - agent_speech: what the agent said recently. A user utterance that copies it is the
+          agent's own voice coming back, so it is dropped before it is even classified.
+        - during_agent_audio: the utterance began while the agent's audio was still playing, or
+          just after. A confirm then is not accepted; the agent asks for it again.
+        - and a confirm must be a short standalone reply (see utterance.classify), so a phrase
+          such as "say confirm to go ahead" can never commit.
+        """
         pending = self._current(session_id)
+        reference = " ".join([agent_speech or "", pending.read_back if pending else ""])
+        if is_echo(text, reference):
+            self._log(
+                "echo",
+                Outcome.IGNORED,
+                session_id=session_id,
+                source=Source.USER_AUDIO,
+                action_id=pending.action_id if pending else None,
+                reason="copy of the agent's own speech",
+                score=round(echo_score(text, reference), 2),
+                text=text[:200],
+            )
+            return GateResult(Outcome.ECHO, "")
+        reply = classify(text)
+        if reply is Reply.CONFIRM and pending and during_agent_audio:
+            self._log(
+                "echo",
+                Outcome.IGNORED,
+                session_id=session_id,
+                source=Source.USER_AUDIO,
+                action_id=pending.action_id,
+                reason="said while the agent's audio was playing",
+                reply=reply,
+                text=text[:200],
+            )
+            return self._result(
+                Outcome.SPOKE_OVER_AGENT,
+                "Not committed: that confirm came while you were still speaking, so it could be "
+                "your own voice. Ask the user to say confirm again now.",
+                pending,
+            )
         if not pending:
             if reply is Reply.CONFIRM:
                 self._log(

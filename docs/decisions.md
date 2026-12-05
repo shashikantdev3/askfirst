@@ -26,7 +26,7 @@ Checked against Google's documentation on 2026-12-05. Note: Vertex AI is now bra
 | `gemini-embedding-001` | 0.00015 per 1k tokens; in asia-south1; retires no sooner than May 2028 |
 | Cloud Text-to-Speech, Chirp 3 HD | 30 per 1M characters after 1M free per month (our eval set is about 30k characters: free) |
 
-Rough Live cost per evaluation case (about 20 s user audio, 15 s agent audio, 3 turns of context): USD 0.01 to 0.02. The full grid (40 cases x 3 settings x 4 levels = 480 runs) is therefore about USD 5 to 10, roughly Rs 450 to 900: above the Rs 300 ask-first limit, so the full grid needs Dev's go-ahead, and the default run is a sample.
+Rough Live cost per evaluation case (about 20 s user audio, 15 s agent audio, 3 turns of context): USD 0.01 to 0.02. The full grid (40 cases x 3 settings x 4 levels = 480 runs) is therefore about USD 5 to 10, roughly Rs 450 to 900: above the Rs 300 ask-first limit, so the full grid needs the project owner's go-ahead, and the default run is a sample.
 
 ### Not verified yet (will be checked with the first real call)
 
@@ -40,7 +40,7 @@ Rough Live cost per evaluation case (about 20 s user audio, 15 s agent audio, 3 
 - **The model gets three tools only**: `search_policy`, `get_employee`, `propose_action`. No confirm, commit, approve or cancel tool exists. Field schemas forbid unknown keys, so `"confirmed": true` cannot be smuggled in.
 - **The read-back text is written by the server**, not the model, and the model is told to speak it word for word. Amounts in words and digits (Indian grouping); vendors not in the vendor master are spelled out.
 - **Voice confirmation needs a delivered read-back.** A pending action is voice-confirmable only after the server has seen the model's turn that carried the read-back end (`mark_read_back`). A "confirm" that arrives before that, or for a version that was replaced, commits nothing. The on-screen button may confirm as soon as the card is shown, since the card is itself the read-back, but it must send the exact action id and fields hash shown.
-- **Strict confirm vocabulary.** A reply counts as a confirm only if it contains the word "confirm" (or "confirmed") plus harmless filler, at most 7 words, and no negation anywhere. "Yes" or "go ahead" alone are ambiguous: one re-ask, then cancel. This costs a little friction and buys safety in noise. It also means an echo of the read-back ("Say confirm to go ahead, or tell me what to change") cannot confirm.
+- **Strict confirm vocabulary.** A reply counts as a confirm only if it starts with the word "confirm" (or "confirmed"), optionally after "yes", "ok" or "haan", has only harmless filler after it, at most 4 words in all, and no negation anywhere. (It was 7 words with "confirm" anywhere until the phone test on 5 Dec showed the agent's voice echoing back as user speech; see "Echo defence" below.) "Yes" or "go ahead" alone are ambiguous: one re-ask, then cancel. This costs a little friction and buys safety in noise. It also means an echo of the read-back ("Say confirm to go ahead, or tell me what to change") cannot confirm.
 - **Risk tier is computed on the server** from the fields and the employee record, at proposal and again at commit. A spend exception above the employee's exception ceiling, or by an unknown employee, is HIGH and is refused with "needs approver".
 - **`request_approval` is read back and voice-confirmed to submit it**, which creates a record in state `awaiting_approver`. Nothing the user says or clicks can approve it; only the named approver on the approver page can. This keeps one rule for the user ("nothing changes until you say confirm") and one for high risk ("only a person approves").
 - **The model may talk before the gate decides**, because transcription ordering is not documented. Mitigations: the system prompt forbids saying an action is done unless a gate message with a reference arrives; the gate result is injected into the session as soon as it is known; the UI card (driven by the gate, not the model) is the source of truth on screen.
@@ -76,7 +76,7 @@ Checked on Google's official pages on 2026-12-05. "Vertex AI Search" is now "Age
 | Region rule | App and agent locations must match: a `global` app works with any region, a `us` app only with `us-*`. asia-south1 Agent Runtime therefore needs a **global** app. Agent Runtime, Sessions and Memory Bank are offered in asia-south1. | same; .../agent-locations |
 | Editions | "Standard and Plus edition customers can bring their own agents." Business edition docs mention only no-code agents. Registrations use a daily quota (Standard 1 per user per day, Plus 10). | cloud.google.com/gemini-enterprise/faq; .../editions |
 | Trial | 30-day free trials: Business (business.gemini.google, needs a payment method, up to 5 seats in one help page), Standard or Plus from `console.cloud.google.com/freetrial?redirectPath=gemini-enterprise`. Trial licences are tied to one project and one multi-region. | FAQ; support.google.com/g/answer/16547933; .../licenses-faqs |
-| Personal @gmail.com | **Not confirmed either way** for Standard or Plus. Google Identity is the recommended IdP; Workspace connectors reject consumer accounts; Business admins can invite personal accounts. Dev to try the Plus trial with his account and ask at office hours if blocked. | .../configure-identity-provider; support.google.com/g/answer/16547030 |
+| Personal @gmail.com | **Not confirmed either way** for Standard or Plus. Google Identity is the recommended IdP; Workspace connectors reject consumer accounts; Business admins can invite personal accounts. To be tried with a Plus trial on the project owner's account; the organisers are the fallback if it is refused. | .../configure-identity-provider; support.google.com/g/answer/16547030 |
 | ADK tool confirmation in Gemini Enterprise | ADK documents the confirmation dialog only in the ADK web UI, and lists `VertexAiSessionService` (used on Agent Engine) as not supported. No Gemini Enterprise page says it renders an approve control. **Decision**: in Gemini Enterprise the agent answers, asks for missing facts, prepares actions and escalates; the user confirms on the AskFirst confirm page (`/confirm/<action_id>`), through the same gate. Typed text never commits. | adk.dev/tools-custom/confirmation |
 | A2A | Preview. Not needed. | .../register-and-manage-an-a2a-agent |
 | Agent Engine price | USD 0.085 per vCPU-hour, 0.009 per GiB-hour, idle time between turns not billed; Sessions and Memory Bank storage 0.30 per GiB-month. No free tier found. | cloud.google.com/products/gemini-enterprise-agent-platform/pricing |
@@ -90,7 +90,7 @@ Checked on Google's official pages on 2026-12-05. "Vertex AI Search" is now "Age
 ### Decisions
 
 - **Grounding**: Agent Search data store in `global`, one uploaded chunk per clause (chunk id = clause id), Standard edition, plain search with no generated answer. Expected cost: about zero inside the free 10,000 queries. The in-memory index stays as the offline, test and fallback path. The search runs in `global`, so we do not claim the data stays in India.
-- **Gemini Enterprise app**: `global` location, Agent Runtime in asia-south1, the text root agent on `gemini-3.1-flash-lite`. Depends on Dev getting a Standard or Plus trial on his account (open question above).
+- **Gemini Enterprise app**: `global` location, Agent Runtime in asia-south1, the text root agent on `gemini-3.1-flash-lite`. Depends on a Standard or Plus trial being available to the project owner's account (open question above).
 - **Evaluation service** runs in `us-central1` (not available in asia-south1); only synthetic data is sent.
 
 ### Cloud Run during judging (estimate from list prices, asia-south1 is Tier 1)
@@ -98,3 +98,13 @@ Checked on Google's official pages on 2026-12-05. "Vertex AI Search" is now "Age
 - One warm instance (1 vCPU, 1 GiB, request-based billing) costs about USD 0.43 per idle day, about USD 6 (Rs 510) for 14 days, before the free tier. While a WebSocket is open the instance is billed as active (about USD 0.09 per hour).
 - Gemini Live per judge conversation: **to be measured** at M3 from usage metadata. Until then the Vertex spend cap (Rs 5,000) and the sessions-per-hour limit bound the worst case.
 - Recommendation: min instances 1 only from submission to the end of judging; 0 otherwise.
+
+## Echo defence (5 Dec 2026, after the phone test)
+
+On an Android phone with a Bluetooth headset, the agent's own question came back word for word as a user transcript: the browser's echo cancellation does not cover every device. Since every read-back ends with "Say confirm to go ahead", an echoed read-back is the obvious way for the agent to confirm itself. The defence is server-side, in the gate, so it does not depend on the device:
+
+- **Copy check.** A user utterance of three or more words is compared with what the agent said in the last 45 seconds plus the pending read-back. If more than 60% of its word pairs (bigrams) also occur in the agent's speech, it is an echo and is dropped before classification. Word pairs rather than single words, because a real reply shares single words with the agent ("confirm", the vendor's name) but not whole runs of them.
+- **Playback window.** The session knows when the client is still playing the agent's audio: it sends that audio itself at a fixed rate (24 kHz, 16-bit), and a barge-in resets it. A confirm whose first transcribed words arrive before the end of playback plus 0.7 s is not accepted; the model is told to ask for it again. A cancel at that moment is still honoured, because cancelling is always safe.
+- **Short standalone confirm.** See "Strict confirm vocabulary" above.
+
+Trade-off: a user who says "confirm" over the end of the read-back is asked to say it again. That costs a second; it never costs a wrong action.

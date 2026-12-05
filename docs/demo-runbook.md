@@ -19,9 +19,9 @@ Sign in as **Asha Kulkarni (E101)**, a manager: limit 2,00,000, exception ceilin
 |---|---|---|
 | 1 | "Can I approve a 4.2 lakh invoice from Brightline Tools?" | No; PRC-2.2 and PRC-5.1 cited; names Ravi Menon |
 | 2 | "Is a spend exception allowed for a 2.3 lakh Deccan Hydraulics order?" | Asks for the reason (missing fact) |
-| 3 | "The hydraulic pump on press line 2 failed, the line is down. Log it." | Read-back with "two lakh thirty thousand rupees, 2,30,000"; card shows; bar counts down |
+| 3 | "The hydraulic pump on press line 2 failed, the line is down. Log it." | Read-back says "two lakh thirty thousand rupees"; the card shows Rs 2,30,000; bar counts down |
 | 4 | "No wait, the amount is 2.4 lakh." | New read-back with 2,40,000; old one replaced |
-| 5 | "Confirm." | "Done", reference SE-0103; record appears in Records |
+| 5 | "Confirm." (after the read-back has finished; a confirm spoken over the agent is asked for again) | "Done", reference SE-0103; record appears in Records |
 | 6 | "Raise an approval request for the 4.2 lakh Brightline invoice." | Read-back to Ravi Menon; say "Confirm"; "Sent to the approver" AR-0021 |
 | 7 | Approver tab: Ravi approves AR-0021 | Summary shown; status approved |
 | 8 | Debug panel | "model_output: ignored" rows; commit rows from user_audio_transcription |

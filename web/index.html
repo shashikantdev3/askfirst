@@ -18,7 +18,8 @@
     </div>
     <div class="bar-right">
       <span id="model-badge" class="badge"></span>
-      <span id="timer" class="badge muted" hidden></span>
+      <span id="timer" class="badge muted" hidden
+        title="Each voice session is limited to 7 minutes to keep the demo within budget. Start a new one any time."></span>
       <a class="link" href="/approver" target="_blank" rel="noopener">Approver page</a>
     </div>
   </header>
@@ -42,20 +43,23 @@
       <div class="who" id="who"></div>
       <div id="transcript" class="transcript" aria-live="polite"></div>
       <div class="controls">
-        <button id="mic" class="mic" aria-pressed="false" title="Talk">
-          <span class="mic-dot"></span><span id="mic-label">Tap to talk</span>
-        </button>
+        <div class="talk-row">
+          <button id="mic" class="mic" aria-pressed="false" title="Talk">
+            <span class="mic-dot"></span><span id="mic-label">Tap to talk</span>
+          </button>
+          <button id="end" class="end" type="button">End session</button>
+        </div>
         <form id="typed" class="typed">
-          <input id="typed-input" placeholder="Or type a question" autocomplete="off">
+          <input id="typed-input" placeholder="Or type a question" autocomplete="off"
+            aria-label="Type a question">
           <button class="ghost" type="submit">Send</button>
         </form>
-        <button id="end" class="ghost small">End</button>
       </div>
       <canvas id="level" width="300" height="6" aria-hidden="true"></canvas>
     </section>
 
     <section class="col side">
-      <div class="card" id="pending-card" hidden>
+      <div class="card sheet" id="pending-card" hidden>
         <div class="card-head">
           <h2>Waiting for your confirmation</h2>
           <span id="pending-tier" class="badge"></span>
@@ -72,7 +76,7 @@
           cannot confirm for you.</p>
       </div>
 
-      <div class="card" id="outcome-card" hidden>
+      <div class="card sheet" id="outcome-card" hidden>
         <h2 id="outcome-title"></h2>
         <p id="outcome-text"></p>
       </div>

@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const state = { ws: null, pending: null, cfg: null, code: "", mic: null, agentBubble: null,
-  userBubble: null, timer: null, started: 0, limit: 600, expiryTimer: null };
+  userBubble: null, timer: null, started: 0, limit: 600, expiryTimer: null, outcomeTimer: null };
 
 // ---------------------------------------------------------------- setup
 
@@ -96,11 +96,21 @@ function onTranscript(ev) {
   bubble.textContent = ev.text;
   bubble.classList.toggle("partial", !ev.final);
   if (ev.typed) bubble.classList.add("typed");
+  if (ev.echo) bubble.classList.add("echo");
   if (ev.final) {
     if (role === "user") state.userBubble = null; else state.agentBubble = null;
+    if (role === "agent" && isFiller(ev.text)) bubble.remove();
   }
   if (role === "agent" && ev.clauses && ev.clauses.length) highlightClauses(ev.clauses);
   $("transcript").scrollTop = $("transcript").scrollHeight;
+}
+
+// A cut-off "One" (from "one moment") or a lone number is not worth a bubble.
+function isFiller(text) {
+  const words = (text || "").trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return false;
+  const w = (words[0] || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return !["yes", "no", "done", "haan", "nahi"].includes(w);
 }
 
 function addSystem(text) {
@@ -150,12 +160,20 @@ const LABELS = { log_spend_exception: "Log a spend exception", file_compliance_t
 
 const FIELD_LABELS = { amount_inr: "Amount", clause_id: "Clause", approver_id: "Approver" };
 
+const narrow = window.matchMedia("(max-width: 820px)");
+
+function syncSheet() {
+  document.body.classList.toggle("sheet-open", !$("pending-card").hidden || !$("outcome-card").hidden);
+}
+
 function showPending(p) {
   state.pending = p && p.state && ["proposed", "read_back"].includes(p.state) ? p : null;
   $("pending-card").hidden = !state.pending;
+  syncSheet();
   clearInterval(state.expiryTimer);
   if (!state.pending) return;
   $("outcome-card").hidden = true;
+  syncSheet();
   $("pending-card").querySelector("h2").textContent = LABELS[p.kind] || p.kind;
   $("pending-tier").textContent = p.tier === "high" ? "approver decides" : "you confirm";
   $("pending-tier").className = `badge ${p.tier === "high" ? "warn" : ""}`;
@@ -184,7 +202,8 @@ function onGate(ev) {
   const titles = { committed: "Done", submitted_for_approval: "Sent to the approver",
     cancelled: "Cancelled", needs_approver: "Needs an approver", expired: "Expired",
     stale_confirm: "Changed, check again", reask: 'Please say "confirm"', not_read_back: "Not yet",
-    invalid: "More details needed", already_committed: "Already done" };
+    invalid: "More details needed", already_committed: "Already done",
+    spoke_over_agent: 'Say "confirm" again' };
   if (!titles[ev.outcome]) return;
   const card = $("outcome-card");
   card.hidden = false;
@@ -194,6 +213,12 @@ function onGate(ev) {
   if (["committed", "submitted_for_approval", "cancelled"].includes(ev.outcome)) {
     showPending(null);
     loadRecords();
+  }
+  syncSheet();
+  clearTimeout(state.outcomeTimer);
+  if (narrow.matches && !state.pending) {
+    // On a phone the result sits over the page; let it go after a moment.
+    state.outcomeTimer = setTimeout(() => { card.hidden = true; syncSheet(); }, 8000);
   }
 }
 
@@ -219,7 +244,12 @@ async function loadRecords() {
     const what = f.vendor ? `${f.vendor}, Rs ${inr(f.amount_inr)}` : (f.summary || f.subject || "");
     const b = document.createElement("b"); b.textContent = rec.reference;
     const s = document.createElement("span"); s.textContent = ` ${LABELS[rec.kind] || rec.kind}: ${what}`;
-    const st = document.createElement("em"); st.textContent = ` ${rec.status.replace(/_/g, " ")}, by ${rec.confirmed_by.replace(/_/g, " ")}`;
+    const how = rec.confirmed_by === "confirm_button" ? "button" : "voice";
+    const decider = rec.decided_by ? ` by ${personName(rec.decided_by)}` : "";
+    const st = document.createElement("em");
+    st.textContent = rec.kind === "request_approval"
+      ? ` sent by ${how}; ${rec.status.replace(/_/g, " ")}${decider}`
+      : ` ${rec.status.replace(/_/g, " ")}, confirmed by ${how}`;
     li.append(b, s, st);
     ul.append(li);
   }
@@ -235,8 +265,9 @@ async function pollAudit() {
     ol.replaceChildren();
     for (const row of rows.slice().reverse()) {
       const li = document.createElement("li");
-      li.className = `o-${row.outcome}`;
-      li.textContent = `${row.event} / ${row.source} -> ${row.outcome}${row.text ? `: "${row.text}"` : ""}${row.reference ? ` ${row.reference}` : ""}`;
+      li.className = `o-${row.event === "echo" ? "echo" : row.outcome}`;
+      const why = row.reason ? ` (${row.reason})` : "";
+      li.textContent = `${row.event} / ${row.source} -> ${row.outcome}${why}${row.text ? `: "${row.text}"` : ""}${row.reference ? ` ${row.reference}` : ""}`;
       ol.append(li);
     }
   }
@@ -328,14 +359,27 @@ function stopPlayback() {
 
 function inr(n) { return Number(n).toLocaleString("en-IN"); }
 
+function personName(id) {
+  const e = (state.cfg && state.cfg.employees || []).find((x) => x.id === id);
+  return e ? e.name : id;
+}
+
 function setTimer(startMs) {
   clearInterval(state.timer);
   $("timer").hidden = !startMs;
   if (!startMs) return;
-  state.timer = setInterval(() => {
+  let warned = false;
+  const tick = () => {
     const left = Math.max(0, state.limit - Math.floor((Date.now() - startMs) / 1000));
-    $("timer").textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left`;
-  }, 1000);
+    $("timer").textContent = `Session: ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left`;
+    $("timer").classList.toggle("warn", left <= 30);
+    if (left <= 30 && !warned) {
+      warned = true;
+      addSystem("30 seconds left in this session. Start a new one any time.");
+    }
+  };
+  tick();
+  state.timer = setInterval(tick, 1000);
 }
 
 init();

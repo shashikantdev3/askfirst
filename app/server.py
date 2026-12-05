@@ -108,9 +108,9 @@ def build_runtime(
     audit: Any = None,
 ) -> Runtime:
     settings = settings or load_settings()
-    directory = load_directory()
     seed = store is None and settings.store == "memory"
     store = store if store is not None else make_store(settings)
+    directory = load_directory().with_store(store)
     audit = audit if audit is not None else make_audit(settings)
     gate = ConfirmationGate(
         store,
