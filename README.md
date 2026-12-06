@@ -4,7 +4,9 @@
 
 [![CI](https://github.com/shashikantdev3/askfirst/actions/workflows/ci.yml/badge.svg)](https://github.com/shashikantdev3/askfirst/actions/workflows/ci.yml)
 
-**[Live app](https://askfirst-241155576748.asia-south1.run.app)** (demo code `askfirst2026`) | **Demo video** (link added at submission) | **[Gemini Enterprise screenshots](#gemini-enterprise-end-to-end)** | **[Results](#results)**
+**[Live app](https://askfirst-241155576748.asia-south1.run.app)** (demo code `askfirst2026`) | **[Demo video](https://youtu.be/kveGYHN9bGg)** (1 min 45 s) | **[Gemini Enterprise screenshots](#gemini-enterprise-end-to-end)** | **[Results](#results)**
+
+Build journey: [LinkedIn post](https://lnkd.in/p/gBJzMJyg) | [X thread](https://x.com/shashikantdev3/status/2129504583315853536)
 
 <p>
   <img src="docs/img/mobile-readback.jpg" alt="Read-back card on a phone: Log a spend exception, two lakh forty thousand rupees, Confirm or Cancel" width="200">
