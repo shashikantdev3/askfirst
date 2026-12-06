@@ -82,9 +82,9 @@ An illustration, not a forecast. It sets what AskFirst costs to run (measured) a
 
 The KPIs above are how a pilot would test whether the risk actually goes down; the cost side is already measured.
 
-## Pilot feedback (template, intentionally empty)
+## Pilot feedback
 
-Anonymous quotes from people who try the live link in their real work (managers, approvers, compliance staff). Each entry: role, company size and industry in broad terms, date, what they tried, the quote, and whether they would use it. Only real, consented quotes go here; none are invented and none have been collected yet.
+Not collected yet; only real, consented quotes will be added. Each entry will give the role, the company in broad terms, the date, what they tried, the quote and whether they would use it.
 
 | Role | Company (broad) | Date | What they tried | Quote | Would use it? |
 |---|---|---|---|---|---|
