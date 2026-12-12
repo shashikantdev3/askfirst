@@ -28,3 +28,7 @@ jobs:
         run: uv run ruff format --check .
       - name: Tests
         run: uv run pytest
+      - name: Known vulnerabilities in the locked dependencies
+        run: |
+          uv export --frozen --no-dev --no-emit-project --extra cloud -q -o requirements-audit.txt
+          uvx pip-audit==2.10.1 -r requirements-audit.txt --require-hashes --disable-pip

@@ -48,13 +48,14 @@ Mid-size manufacturers run on approval limits, vendor rules, data-sharing rules 
 | Approver time per request | Approver page timestamps | **Assumption**: under 2 minutes |
 | Weekly active users | Distinct employees in the audit log | **Assumption**: 60% of pilot users |
 
-## Cost per conversation (measured)
+## Cost per conversation (from token counts)
 
-Measured from the API's usage metadata in our eval runs, at list prices (USD 1 = Rs 85, an assumption for display). Thinking tokens are counted at the text-output rate.
+Measured from the API's usage metadata in our eval runs, at list prices (USD 1 = Rs 85, an assumption for display). Thinking tokens are counted at the text-output rate. This is a count of reported tokens at list prices, without tax; it has not been checked against an invoice.
 
 | Channel | Conversations measured | Avg input tokens | Avg output tokens | Avg cost (USD) | Avg cost (INR) | Source |
 |---|---|---|---|---|---|---|
-| Voice (Gemini Live, `gemini-3.8-live`), one action with read-back and confirm | 36 | about 14,300 text + 1,100 audio | about 700 text + 370 audio | 0.022 | about 1.84 | `eval/results/noise-live-20261205-154902.jsonl` via `eval/cost.py` |
+| Voice, the final build (12 Dec), one action with read-back and confirm, in constant factory noise | 18 | about 18,100 text + 1,400 audio | about 770 text + 520 audio | 0.028 | about 2.35 | `eval/results/noise-live-20261212-181213.jsonl` and `-184811.jsonl` via `eval/cost.py` |
+| Voice (Gemini Live, `gemini-3.8-live`), the 5 Dec build, one action with read-back and confirm | 36 | about 14,300 text + 1,100 audio | about 700 text + 370 audio | 0.022 | about 1.84 | `eval/results/noise-live-20261205-154902.jsonl` via `eval/cost.py` |
 | Voice, policy questions and escalations (golden set, no action committed) | 30 | about 9,900 text + 370 audio | about 480 text + 320 audio | 0.015 | about 1.24 | `eval/results/golden-live-20261205-223804.jsonl` via `eval/cost.py` |
 | Voice, echo test (read-back played back into the mic; no commit) | 18 | about 14,100 text + 1,300 audio | about 780 text + 400 audio | 0.023 | about 1.93 | `eval/results/noise-live-echo-20261205-212559.jsonl` via `eval/cost.py` |
 
@@ -76,9 +77,9 @@ An illustration, not a forecast. It sets what AskFirst costs to run (measured) a
 
 **What AskFirst costs to run (measured plus stated assumptions):**
 
-- Rs 1.84 per voice conversation, measured over 36 runs (`eval/results/noise-live-20261205-154902.jsonl`).
-- **Assumption**: a plant of 2,000 people asks 300 policy questions or actions a working day, 250 days a year. That is 75,000 conversations, about **Rs 1.4 lakh a year** in model cost, plus one warm Cloud Run instance at about USD 0.43 a day (about Rs 13,000 a year).
-- Total, about Rs 1.5 lakh a year: **under 0.1% of one average Indian data breach** (Rs 25.5 crore), and a small fraction of the procurement leakage a 5% fraud estimate implies for any manufacturer with revenue in the hundreds of crores.
+- Rs 2.35 per voice conversation, from token counts at list prices over 18 runs of the final build (`eval/results/noise-live-20261212-181213.jsonl` and `-184811.jsonl`).
+- **Assumption**: a plant of 2,000 people asks 300 policy questions or actions a working day, 250 days a year. That is 75,000 conversations, about **Rs 1.8 lakh a year** in model cost, plus one warm Cloud Run instance at about USD 0.43 a day (about Rs 13,000 a year).
+- Total, about Rs 1.9 lakh a year: **under 0.1% of one average Indian data breach** (Rs 25.5 crore), and a small fraction of the procurement leakage a 5% fraud estimate implies for any manufacturer with revenue in the hundreds of crores.
 
 The KPIs above are how a pilot would test whether the risk actually goes down; the cost side is already measured.
 

@@ -10,7 +10,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from app.gate.actions import spoken
 from app.gate.gate import ConfirmationGate, GateResult
 from app.policy.facts import facts_for
 
@@ -32,6 +31,9 @@ class ToolBox:
     gate: ConfirmationGate
     search: Callable[[str], list[dict[str, Any]]]
     lookup_employee: Callable[[str], dict[str, Any] | None]
+    number_required: Callable[[], bool] = lambda: False  # decided by the server
+    language: Callable[[], str] = lambda: "en"  # the user's, detected by the server
+    last: GateResult | None = None  # for the page: its own text is not in the tool result
 
     def search_policy(self, ctx: SessionContext, query: str) -> dict[str, Any]:
         clauses = self.search(query)
@@ -48,12 +50,20 @@ class ToolBox:
     def propose_action(
         self, ctx: SessionContext, action: str, fields: dict[str, Any]
     ) -> dict[str, Any]:
-        result: GateResult = self.gate.propose(ctx.session_id, ctx.employee_id, action, fields)
+        result: GateResult = self.gate.propose(
+            ctx.session_id,
+            ctx.employee_id,
+            action,
+            fields,
+            number_required=self.number_required(),
+            language=self.language(),
+        )
+        self.last = result
         return {
             "status": str(result.outcome),
             "action_id": result.action_id,
             "instruction": result.message,
-            "read_back": spoken(result.read_back),
+            "read_back": result.speech,
             "errors": result.errors,
         }
 

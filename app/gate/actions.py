@@ -6,6 +6,7 @@ The tier is computed here from the fields, never taken from the model.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -14,6 +15,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from app.gate.hindi import rupees_in_hindi
 from app.gate.numbers import format_inr, rupees_in_words
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -108,6 +110,7 @@ def spell(name: str) -> str:
 
 
 VOICE_ENDING = "Say confirm to go ahead, or tell me what to change."
+NUMBER_ENDING = "Say confirm and the number on your screen to go ahead, or tell me what to change."
 TYPED_ENDING = "Press Confirm on the AskFirst page to go ahead, or tell me what to change."
 
 
@@ -117,12 +120,17 @@ def read_back(
     *,
     spell_names: frozenset[str] = frozenset(),
     people: dict[str, str] | None = None,
+    ending: str = VOICE_ENDING,
+    language: str = "en",
 ) -> str:
-    """Server-written read-back. The agent is told to speak it word for word.
+    """Server-written read-back, as the card shows it.
 
     Amounts are given in words and digits. Any name in spell_names (for example a vendor that is
     not in the vendor master) is also spelled letter by letter.
     """
+
+    if language == "hi":
+        return _hindi_read_back(kind, fields, spell_names, people, ending == NUMBER_ENDING)
 
     def name(value: str) -> str:
         return f"{value}, spelled {spell(value)}" if value in spell_names else value
@@ -153,12 +161,154 @@ def read_back(
             f"Send an approval request to {approver}: {_subject(a.subject)}{amount}."
             f" Under clause {a.clause_id}. The approver decides, not me."
         )
-    return f"{body} {VOICE_ENDING}"
+    return f"{body} {ending}"
 
 
-_DIGITS = re.compile(r", [0-9][0-9,]* rupees")
+# ------------------------------------------------------------------ Hindi and Hinglish
+# The same facts in the same order, never translated by the model. The card shows Latin letters,
+# which any colleague can read. The reason, summary and subject stay as recorded, because the
+# register is kept in English.
+
+_HI = {
+    "exception": "Spend exception log karna hai: {amount}, {vendor} ke liye."
+    " Wajah: {reason}. Clause {clause}.",
+    "spelled": "{name}, spelling {letters}",
+    "ticket": "{severity} severity ka {category} compliance ticket file karna hai: {summary}."
+    " Clause {clause}.",
+    "approval": "{approver} ko approval request bhejni hai: {subject}{amount}. Clause {clause}."
+    " Faisla approver karenge, main nahi.",
+    "voice": "Confirm boliye, ya batayiye kya badalna hai.",
+    "number": "Confirm aur screen par dikh raha number boliye, ya batayiye kya badalna hai.",
+}
 
 
-def spoken(read_back_text: str | None) -> str | None:
-    """The read-back for speech: amounts once, in words. The card on screen keeps the digits."""
-    return _DIGITS.sub("", read_back_text) if read_back_text else read_back_text
+def _hindi_read_back(kind, fields, spell_names, people, with_number: bool) -> str:
+    t = _HI
+
+    def amount(n: int) -> str:
+        return f"{rupees_in_hindi(n, 'roman')}, Rs {format_inr(n)}"
+
+    def name(value: str) -> str:
+        if value not in spell_names:
+            return value
+        return t["spelled"].format(name=value, letters=spell(value))
+
+    if kind is ActionKind.LOG_SPEND_EXCEPTION:
+        body = t["exception"].format(
+            amount=amount(fields.amount_inr),
+            vendor=name(fields.vendor),
+            reason=_clean(fields.justification),
+            clause=fields.clause_id,
+        )
+    elif kind is ActionKind.FILE_COMPLIANCE_TICKET:
+        body = t["ticket"].format(
+            severity=fields.severity.capitalize(),
+            category=fields.category.replace("_", " "),
+            summary=_clean(fields.summary),
+            clause=fields.clause_id,
+        )
+    else:
+        body = t["approval"].format(
+            approver=(people or {}).get(fields.approver_id, fields.approver_id),
+            subject=_subject(fields.subject),
+            amount=f", {amount(fields.amount_inr)}" if fields.amount_inr else "",
+            clause=fields.clause_id,
+        )
+    return f"{body} {t['number' if with_number else 'voice']}"
+
+
+# ------------------------------------------------------------------ what the agent says
+# Short, for a shop floor: about 8 seconds. The card has every field; the confirm is bound to all
+# of them. Amount and vendor (or approver) are always said, also after a correction.
+
+_SAY = {
+    "en": {
+        "exception": "Spend exception: {amount}, {vendor}. Reason: {reason}. Clause {clause}.",
+        "ticket": "{severity} severity {category} ticket: {summary}. Clause {clause}.",
+        "approval": "Approval request to {approver}: {subject}{amount}. Clause {clause}.",
+        "changed": "Changed to {what}.",
+        "reason": " Reason: {reason}.",
+        "spelled": "{name}, spelled {letters}",
+        "voice": "Say confirm, or tell me what to change.",
+        "number": "Say confirm and the number on your screen.",
+    },
+    "hi": {
+        "exception": "Spend exception: {amount}, {vendor}। वजह: {reason}। Clause {clause}।",
+        "ticket": "{severity} severity {category} ticket: {summary}। Clause {clause}।",
+        "approval": "{approver} को approval request: {subject}{amount}। Clause {clause}।",
+        "changed": "बदल दिया: {what}।",
+        "reason": " वजह: {reason}।",
+        "spelled": "{name}, spelling {letters}",
+        "voice": "Confirm बोलिए, या बताइए क्या बदलना है।",
+        "number": "Confirm और स्क्रीन वाला number बोलिए।",
+    },
+}
+SPOKEN_WORDS = 10
+
+
+def few_words(text: str, most: int = SPOKEN_WORDS) -> str:
+    """The start of a reason or a summary: up to its first pause, at most ten words."""
+    words: list[str] = []
+    for part in re.split(r"(?<=[,;:.])\s+", _clean(text)):
+        words += part.split()
+        if len(words) >= 3:
+            break
+    return _clean(" ".join(words[:most]))
+
+
+def _reworded(a: str, b: str) -> bool:
+    """The same text in other words? The model rewrites a reason when it corrects an amount."""
+    return difflib.SequenceMatcher(None, a.casefold(), b.casefold()).ratio() > 0.5
+
+
+def speech_text(
+    kind: ActionKind,
+    fields: BaseModel,
+    *,
+    spell_names: frozenset[str] = frozenset(),
+    people: dict[str, str] | None = None,
+    ending: str = VOICE_ENDING,
+    language: str = "en",
+    changed_from: dict | None = None,
+) -> str:
+    """What the agent is told to say, word for word. Written here, never by the model.
+
+    changed_from: the fields of the waiting action this one corrects. Then only the corrected
+    version of the key facts is said, plus the reason if that is new.
+    """
+    t = _SAY["hi" if language == "hi" else "en"]
+    rupees = (lambda n: rupees_in_hindi(n, "deva")) if language == "hi" else rupees_in_words
+    end = t["number" if ending == NUMBER_ENDING else "voice"]
+
+    def name(value: str) -> str:
+        if value not in spell_names:
+            return value
+        return t["spelled"].format(name=value, letters=spell(value))
+
+    if kind is ActionKind.LOG_SPEND_EXCEPTION:
+        amount, vendor = rupees(fields.amount_inr), name(fields.vendor)
+        reason = few_words(fields.justification)
+        if changed_from:
+            body = t["changed"].format(what=f"{amount}, {vendor}")
+            if not _reworded(changed_from.get("justification", ""), fields.justification):
+                body += t["reason"].format(reason=reason)
+        else:
+            body = t["exception"].format(
+                amount=amount, vendor=vendor, reason=reason, clause=fields.clause_id
+            )
+    elif kind is ActionKind.FILE_COMPLIANCE_TICKET:
+        body = t["ticket"].format(
+            severity=fields.severity.capitalize(),
+            category=fields.category.replace("_", " "),
+            summary=few_words(fields.summary),
+            clause=fields.clause_id,
+        )
+    else:
+        who = (people or {}).get(fields.approver_id, fields.approver_id)
+        body = t["approval"].format(
+            approver=", ".join(who.split(", ")[:2]),  # the name and the short title
+            subject=few_words(_subject(fields.subject)),
+            amount=f", {rupees(fields.amount_inr)}" if fields.amount_inr else "",
+            clause=fields.clause_id,
+        )
+    return f"{body} {end}"

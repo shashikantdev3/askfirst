@@ -34,6 +34,28 @@ def to_pcm_bytes(audio: np.ndarray) -> bytes:
     return (np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes()
 
 
+def speech_end(x: np.ndarray, threshold: float = 0.02) -> float:
+    """Seconds from the start of the clip to the last audible sample: where the user stops."""
+    loud = np.flatnonzero(np.abs(x) > threshold)
+    return float(loud[-1]) / RATE if len(loud) else len(x) / RATE
+
+
+class ReplyClock:
+    """Reply time: end of the user's speech to the first agent audio sent to the client."""
+
+    def __init__(self) -> None:
+        self.end: float | None = None
+        self.ms: list[int] = []
+
+    def user_stops_at(self, t: float) -> None:
+        self.end = t
+
+    def agent_audio(self, now: float) -> None:
+        if self.end is not None and now > self.end:
+            self.ms.append(round(1000 * (now - self.end)))
+            self.end = None
+
+
 def rms(x: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.square(x)) + 1e-12))
 

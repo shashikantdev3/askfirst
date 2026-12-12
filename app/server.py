@@ -3,30 +3,30 @@
     uv run uvicorn app.server:app --reload            # offline, fake model (default)
     ASKFIRST_MODEL=live uv run uvicorn app.server:app  # Gemini Live on Vertex AI (paid)
 
-Demo guards: an access code (ASKFIRST_DEMO_CODE), a per-session time limit and a global sessions
-per hour limit, so a public link cannot burn the cloud credit.
+Demo guards: one access code for judges and one for guests, a session time limit, and hourly and
+daily session caps for each group (app/quota.py), so a public link cannot burn the cloud credit or
+lock the judges out. Each browser has its own workspace
+(app/workspace.py). The code, the workspace id and the approver token travel in headers, never in
+a URL; headers, Origin check, size caps and rate limits are in app/security.py.
 """
-
-from __future__ import annotations
 
 import asyncio
 import contextlib
-import hmac
+import functools
 import json
 import logging
 import os
 import time
 import uuid
-from collections import deque
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app.agents.summariser import TemplateSummariser, build_case
+from app.agents.summariser import TemplateSummariser, about_the_rule, build_case
 from app.config import ROOT, Settings, load_settings
 from app.gate import ConfirmationGate, MemoryAudit, MemoryStore
 from app.gate.actions import ActionKind
@@ -36,54 +36,89 @@ from app.policy.agent_search import make_index
 from app.policy.corpus import clause_by_id
 from app.policy.directory import Directory, load_directory
 from app.policy.search import ClauseIndex
-from app.store.seed import reset_and_seed
+from app.quota import DailyUse, HourlyUse, QuotaUnavailable, Tier, plans, refusal, tier_of
+from app.security import (
+    MAX_AUDIO_BYTES,
+    MAX_START_BYTES,
+    MAX_TEXT_BYTES,
+    SECURITY_HEADERS,
+    ApproverTokens,
+    WrongCodeLimit,
+    client_address,
+    same_origin,
+)
+from app.store.docstore import DocStore, MemoryDB
+from app.workspace import SHARED, Workspace, Workspaces, workspace_id
 
 log = logging.getLogger("askfirst")
 WEB = ROOT / "web"
-BUSY_MESSAGE = (
-    "The live demo is limited to keep costs low. Please try again in a few minutes, "
-    "or watch the video."
-)
+GUEST_SHARED = "this code opens your own demo register only"
 SESSION_GRACE_SECONDS = 90  # at most this long past the limit, to finish a turn
 
 
 @dataclass
 class Runtime:
     settings: Settings
-    directory: Directory
-    store: Any
-    audit: Any
-    gate: ConfirmationGate
+    directory: Directory  # employees and vendors, without any workspace's register
+    workspaces: Workspaces
+    audit: Any  # the shared sink: rows from every workspace
     index: ClauseIndex
     link_factory: LinkFactory
     model_mode: str
     summariser: Any = None
-    session_starts: deque = field(default_factory=deque)
+    daily: DailyUse = field(default_factory=lambda: DailyUse(MemoryDB()))
+    hourly: HourlyUse = field(default_factory=HourlyUse)
     active: dict[str, LiveSession] = field(default_factory=dict)
     background: set = field(default_factory=set)
+    tokens: ApproverTokens = field(default_factory=ApproverTokens)
+    wrong_codes: WrongCodeLimit = field(default_factory=WrongCodeLimit)
 
-    def case_for(self, record: dict[str, Any]) -> dict[str, Any]:
-        clauses = clause_by_id()
-        cited = [clauses[c].to_dict() for c in [record["fields"].get("clause_id")] if c in clauses]
+    # The shared workspace (Gemini Enterprise, command line tools, tests).
+    @property
+    def store(self) -> Any:
+        return self.workspaces.get(SHARED).store
+
+    @property
+    def gate(self) -> ConfirmationGate:
+        return self.workspaces.get(SHARED).gate
+
+    def case_for(self, ws: Workspace, record: dict[str, Any]) -> dict[str, Any]:
         text = json.dumps(record["fields"]).lower()
         names = [v for v in self.directory.vendors if v.lower() in text]
         vendor = self.directory.vendor_exact(names[0]) if names else None
-        return build_case(record, self.directory.employee(record["employee_id"]), cited, vendor)
+        # The workspace's own directory: its exception count comes from this register.
+        return build_case(record, ws.directory.employee(record["employee_id"]), vendor)
 
-    async def after_commit(self, record: dict[str, Any]) -> None:
+    async def may_summarise(self, tier: Tier) -> bool:
+        """The summariser is a paid model call too: capped per group and day like the sessions."""
+        cap = plans(self.settings)[tier].sessions_per_day
+        try:
+            return await asyncio.to_thread(self.daily.take, f"summaries_{tier}", cap)
+        except QuotaUnavailable:
+            return False
+
+    async def after_commit(
+        self, ws: Workspace, record: dict[str, Any], tier: Tier = "judge"
+    ) -> None:
         """Approval requests get a summary: the template at once, then the summariser agent."""
         if record.get("kind") != "request_approval":
             return
-        case = self.case_for(record)
+        case = self.case_for(ws, record)
         quick = await TemplateSummariser().summarise(case)
-        self.store.update_record(record["reference"], summary=quick, summary_by="template")
-        if self.summariser is None:
-            return
+        reason = ws.directory.reason_for(record["employee_id"], record["fields"])
+        ws.store.update_record(
+            record["reference"], reason=reason, summary=quick, summary_by="template"
+        )
+        if self.summariser is None or not await self.may_summarise(tier):
+            return  # the template stays
 
         async def better() -> None:
             try:
                 text = await self.summariser.summarise(case)
-                self.store.update_record(
+                if about_the_rule(text):
+                    log.warning("summary explained the rule; template kept: %s", text)
+                    return
+                ws.store.update_record(
                     record["reference"], summary=text, summary_by=self.summariser.name
                 )
             except Exception:
@@ -93,39 +128,6 @@ class Runtime:
         self.background.add(task)
         task.add_done_callback(self.background.discard)
 
-    # ------------------------------------------------------------ demo approver auth
-    # The approver page signs in with the demo code and gets a token bound to one approver id;
-    # listing and deciding need that token, not an id typed into the URL. Demo auth only: in a
-    # real deployment the approver is the person signed in with the company's identity provider.
-
-    def _approver_key(self) -> bytes:
-        secret = os.environ.get("ASKFIRST_APPROVER_SECRET") or (
-            f"{self.settings.demo_access_code}:{self.settings.project}:askfirst-approver"
-        )
-        return secret.encode()
-
-    def approver_token(self, approver_id: str) -> str:
-        sig = hmac.new(self._approver_key(), approver_id.encode(), "sha256").hexdigest()[:32]
-        return f"{approver_id}.{sig}"
-
-    def approver_from_token(self, token: str | None) -> str | None:
-        approver_id, _, _sig = (token or "").partition(".")
-        if approver_id and hmac.compare_digest(self.approver_token(approver_id), token or ""):
-            return approver_id
-        return None
-
-    def check_code(self, code: str | None) -> bool:
-        expected = self.settings.demo_access_code
-        return not expected or hmac.compare_digest((code or "").encode(), expected.encode())
-
-    def allow_new_session(self, now: float) -> bool:
-        while self.session_starts and now - self.session_starts[0] > 3600:
-            self.session_starts.popleft()
-        if len(self.session_starts) >= self.settings.max_sessions_per_hour:
-            return False
-        self.session_starts.append(now)
-        return True
-
 
 def build_runtime(
     settings: Settings | None = None,
@@ -133,21 +135,21 @@ def build_runtime(
     model_mode: str | None = None,
     store: Any = None,
     audit: Any = None,
+    quota_db: Any = None,
 ) -> Runtime:
     settings = settings or load_settings()
     seed = store is None and settings.store == "memory"
-    store = store if store is not None else make_store(settings)
-    directory = load_directory().with_store(store)
+    db = make_db(settings)
+    make_store = store_factory(db)
+    directory = load_directory()
     audit = audit if audit is not None else make_audit(settings)
-    gate = ConfirmationGate(
-        store,
-        audit,
-        get_employee=directory.employee,
-        tier_rule=directory.tier_rule,
-        known_names=directory.is_known_vendor,
-        escalation_note=directory.escalation_note,
+    workspaces = Workspaces(
+        directory=directory,
+        audit=audit,
+        make_store=make_store,
         ttl_seconds=settings.pending_ttl_seconds,
     )
+    workspaces.add_shared(store if store is not None else make_store(SHARED), seed=seed)
     mode = model_mode or os.environ.get("ASKFIRST_MODEL", "fake")
     if link_factory is None:
         if mode == "live":
@@ -163,28 +165,35 @@ def build_runtime(
         from app.agents.summariser import GeminiSummariser
 
         summariser = GeminiSummariser(settings.text_model, settings.text_location)
-    if seed:
-        reset_and_seed(store)
     return Runtime(
         settings,
         directory,
-        store,
+        workspaces,
         audit,
-        gate,
         make_index(settings),
         link_factory,
         mode,
         summariser,
+        daily=DailyUse(quota_db or db or MemoryDB()),
     )
 
 
-def make_store(settings: Settings):
-    if settings.store == "firestore":
-        from app.store.cloud import FirestoreDB
-        from app.store.docstore import DocStore
+def make_db(settings: Settings):
+    if settings.store != "firestore":
+        return None
+    from app.store.cloud import FirestoreDB
 
-        return DocStore(FirestoreDB(project=settings.project))
-    return MemoryStore()
+    return FirestoreDB(project=settings.project)
+
+
+def store_factory(db):
+    """Workspace id -> store. On Firestore the shared workspace keeps the collections the Agent
+    Engine agent writes to; each browser's workspace is a document with its own subcollections."""
+    if db is None:
+        return lambda _ws_id: MemoryStore()
+    return lambda ws_id: (
+        DocStore(db) if ws_id == SHARED else DocStore(db, prefix=f"askfirst_workspaces/{ws_id}/")
+    )
 
 
 def make_audit(settings: Settings):
@@ -200,36 +209,86 @@ def make_audit(settings: Settings):
 
 
 class Decision(BaseModel):
-    token: str
     approve: bool
 
 
 class ApproverSignIn(BaseModel):
     approver_id: str
-    code: str = ""
 
 
 class ButtonConfirm(BaseModel):
     fields_hash: str = ""
-    code: str = ""
-
-
-class CodeOnly(BaseModel):
-    code: str = ""
 
 
 def create_app(runtime: Runtime | None = None) -> FastAPI:
     rt = runtime or build_runtime()
-    app = FastAPI(title="AskFirst", docs_url=None, redoc_url=None)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if rt.model_mode == "live":
+            from app.live.adk_link import warm_up
+
+            task = asyncio.create_task(warm_up(rt.settings))
+            rt.background.add(task)
+            task.add_done_callback(rt.background.discard)
+        yield
+
+    app = FastAPI(title="AskFirst", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.rt = rt
 
     @app.middleware("http")
-    async def no_stale_pages(request, call_next):
+    async def security_headers(request, call_next):
         response = await call_next(request)
-        # Revalidate pages and scripts every time, so a redeploy never leaves a stale client.
-        response.headers["Cache-Control"] = "no-cache"
-        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers.update(SECURITY_HEADERS)
         return response
+
+    def check_caller(client: str, code: str | None) -> tuple[Tier | None, int]:
+        """The caller's group, or None with the HTTP status to answer with."""
+        if rt.wrong_codes.blocked(client):
+            return None, 429
+        tier = tier_of(code, rt.settings)
+        if tier is None and code:  # an empty code is a page that has not asked yet, not a guess
+            rt.wrong_codes.miss(client)
+        return tier, 200 if tier else 403
+
+    def caller_workspace(
+        request: Request,
+        x_demo_code: Annotated[str | None, Header()] = None,
+        x_workspace: Annotated[str | None, Header()] = None,
+    ) -> Workspace:
+        """Every data endpoint: the demo code and the browser's workspace, both in headers."""
+        client = client_address(request.headers, request.client.host if request.client else None)
+        tier, status = check_caller(client, x_demo_code)
+        if status == 429:
+            raise HTTPException(429, "too many wrong codes; wait a few minutes")
+        if not tier:
+            raise HTTPException(403, "access code required")
+        request.state.tier = tier
+        try:
+            if tier == "guest" and workspace_id(x_workspace) == SHARED:
+                raise HTTPException(403, GUEST_SHARED)
+            return rt.workspaces.get(x_workspace)
+        except ValueError:
+            raise HTTPException(400, "bad workspace id") from None
+
+    Caller = Annotated[Workspace, Depends(caller_workspace)]
+
+    def signed_in_approver(
+        ws: Caller, authorization: Annotated[str | None, Header()] = None
+    ) -> tuple[Workspace, str]:
+        token = (authorization or "").removeprefix("Bearer ").strip()
+        approver_id = rt.tokens.approver(token, ws.id)
+        if not approver_id:
+            raise HTTPException(403, "approver sign-in required")
+        return ws, approver_id
+
+    Approver = Annotated[tuple[Workspace, str], Depends(signed_in_approver)]
+
+    def find_action(action_id: str, ws: Workspace, tier: Tier):
+        found = rt.workspaces.find_pending(action_id, ws.id)
+        if not found or (found[0].shared and tier == "guest"):
+            raise HTTPException(404, "no such action")
+        return found
 
     # ------------------------------------------------------------------ pages
 
@@ -248,43 +307,36 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         return FileResponse(WEB / "confirm.html")
 
     @app.get("/api/pending/{action_id}")
-    async def pending_card(action_id: str, code: str = ""):
-        if not rt.check_code(code):
-            raise HTTPException(403, "access code required")
-        p = rt.store.get_pending(action_id)
-        if not p:
-            raise HTTPException(404, "no such action")
-        card = p.to_dict()
-        card["seconds_left"] = max(0, round(p.expires_at - rt.gate.clock()))
+    async def pending_card(action_id: str, caller: Caller, request: Request):
+        ws, p = find_action(action_id, caller, request.state.tier)
+        card = p.public_dict()  # never the number on the voice user's screen
+        card["seconds_left"] = max(0, round(p.expires_at - ws.gate.clock()))
+        card["shared"] = ws.shared
         if p.reference:
-            card["record"] = rt.store.get_record(p.reference)
+            card["record"] = ws.store.get_record(p.reference)
         return card
 
     @app.post("/api/pending/{action_id}/confirm")
-    async def pending_confirm(action_id: str, body: ButtonConfirm):
-        if not rt.check_code(body.code):
-            raise HTTPException(403, "access code required")
-        p = rt.store.get_pending(action_id)
-        if not p:
-            raise HTTPException(404, "no such action")
-        result = rt.gate.on_button_confirm(p.session_id, action_id, body.fields_hash)
+    async def pending_confirm(
+        action_id: str, body: ButtonConfirm, caller: Caller, request: Request
+    ):
+        ws, p = find_action(action_id, caller, request.state.tier)
+        result = ws.gate.on_button_confirm(p.session_id, action_id, body.fields_hash)
         if result.committed:
-            await rt.after_commit(rt.store.get_record(result.reference))
+            record = ws.store.get_record(result.reference)
+            await rt.after_commit(ws, record, request.state.tier)
         return {
             "outcome": str(result.outcome),
-            "message": result.message,
+            "message": result.user_text,
             "reference": result.reference,
+            "shared": ws.shared,
         }
 
     @app.post("/api/pending/{action_id}/cancel")
-    async def pending_cancel(action_id: str, body: CodeOnly):
-        if not rt.check_code(body.code):
-            raise HTTPException(403, "access code required")
-        p = rt.store.get_pending(action_id)
-        if not p:
-            raise HTTPException(404, "no such action")
-        result = rt.gate.on_button_cancel(p.session_id, action_id)
-        return {"outcome": str(result.outcome), "message": result.message}
+    async def pending_cancel(action_id: str, caller: Caller, request: Request):
+        ws, p = find_action(action_id, caller, request.state.tier)
+        result = ws.gate.on_button_cancel(p.session_id, action_id)
+        return {"outcome": str(result.outcome), "message": result.user_text}
 
     @app.get("/healthz")
     async def health():
@@ -298,6 +350,8 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             "model": rt.model_mode,
             "needs_code": bool(rt.settings.demo_access_code),
             "session_limit_seconds": rt.settings.session_time_limit_seconds,
+            "voice_number": rt.settings.voice_number,
+            "video_url": rt.settings.video_url,
             "employees": [
                 {k: e[k] for k in ("id", "name", "title", "role", "location")}
                 for e in rt.directory.employees.values()
@@ -312,65 +366,61 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         return c.to_dict()
 
     @app.get("/api/records")
-    async def records(kind: str | None = None, code: str = ""):
-        if not rt.check_code(code):
-            raise HTTPException(403, "access code required")
-        k = ActionKind(kind) if kind else None
-        rows = sorted(rt.store.records(k), key=lambda r: r["committed_at"], reverse=True)
+    async def records(ws: Caller, kind: ActionKind | None = None):
+        rows = sorted(ws.store.records(kind), key=lambda r: r["committed_at"], reverse=True)
         return {"records": rows}
 
     @app.post("/api/approver/token")
-    async def approver_token(body: ApproverSignIn):
-        if not rt.check_code(body.code):
-            raise HTTPException(403, "access code required")
+    async def approver_token(body: ApproverSignIn, ws: Caller):
+        """Demo sign-in: a short-lived token bound to one approver in this workspace. In a real
+        deployment the approver is the person signed in with the company's identity provider."""
         emp = rt.directory.employee(body.approver_id)
         if not emp or emp["role"] == "team_lead":
             raise HTTPException(404, "not an approver")
-        return {"token": rt.approver_token(emp["id"]), "approver_id": emp["id"]}
+        return {"token": rt.tokens.issue(emp["id"], ws.id), "approver_id": emp["id"]}
 
     @app.get("/api/approvals")
-    async def approvals(token: str = Query(...)):
-        approver_id = rt.approver_from_token(token)
-        if not approver_id:
-            raise HTTPException(403, "approver sign-in required")
+    async def approvals(signed_in: Approver):
+        ws, approver_id = signed_in
         rows = [
             r
-            for r in rt.store.records(ActionKind.REQUEST_APPROVAL)
+            for r in ws.store.records(ActionKind.REQUEST_APPROVAL)
             if r["fields"]["approver_id"] == approver_id
             and r.get("employee_id") != approver_id  # never your own request (PRC-2.6)
         ]
         for r in rows:
             requester = rt.directory.employee(r["employee_id"]) or {}
             r["requester_name"] = requester.get("name", r["employee_id"])
+            # The voice model wrote this text. If it argues the rule, leave it out: the reason on
+            # this page comes from the server (after_commit).
+            summary = str(r["fields"].get("summary", ""))
+            r["details"] = "" if about_the_rule(summary) else summary
         rows.sort(key=lambda r: (r["status"] != "awaiting_approver", -r["committed_at"]))
         return {"approvals": rows}
 
     @app.post("/api/approvals/{reference}/decide")
-    async def decide(reference: str, body: Decision):
-        approver_id = rt.approver_from_token(body.token)
-        if not approver_id:
-            raise HTTPException(403, "approver sign-in required")
-        result = rt.gate.approver_decide(reference, approver_id, body.approve)
+    async def decide(reference: str, body: Decision, signed_in: Approver):
+        ws, approver_id = signed_in
+        result = ws.gate.approver_decide(reference, approver_id, body.approve)
         status = 200 if result.outcome.value in ("approved", "rejected") else 409
-        return JSONResponse({"outcome": str(result.outcome), "message": result.message}, status)
+        return JSONResponse({"outcome": str(result.outcome), "message": result.user_text}, status)
 
     @app.get("/api/audit")
-    async def audit(code: str = "", limit: int = 200):
-        if not rt.check_code(code):
-            raise HTTPException(403, "access code required")
-        return {"rows": rt.audit.rows()[-limit:]}
+    async def audit(ws: Caller, limit: int = 200):
+        return {"rows": ws.audit.rows()[-max(1, min(limit, 500)) :]}
 
     @app.post("/api/reset")
-    async def reset(body: CodeOnly):
-        if not rt.check_code(body.code):
-            raise HTTPException(403, "access code required")
-        seeded = reset_and_seed(rt.store, rt.audit)
-        return {"ok": True, "seeded": seeded}
+    async def reset(ws: Caller):
+        """Back to the seed data, for the caller's workspace only."""
+        return {"ok": True, "seeded": ws.reset(), "shared": ws.shared}
 
     # ------------------------------------------------------------------ live session
 
     @app.websocket("/ws")
-    async def ws(socket: WebSocket):
+    async def live(socket: WebSocket):
+        if not same_origin(socket.headers):
+            await socket.close(code=1008)  # before accept: the browser sees a refused connection
+            return
         await socket.accept()
         send_lock = asyncio.Lock()
 
@@ -383,21 +433,57 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                 await socket.send_bytes(data)
 
         try:
-            start = json.loads(await asyncio.wait_for(socket.receive_text(), timeout=30))
-        except (TimeoutError, json.JSONDecodeError, WebSocketDisconnect):
-            await socket.close(code=1008)
+            first = await asyncio.wait_for(socket.receive_text(), timeout=30)
+            start = json.loads(first) if len(first) <= MAX_START_BYTES else None
+        except (TimeoutError, json.JSONDecodeError, WebSocketDisconnect, KeyError):
+            start = None
+        if not isinstance(start, dict):
+            with contextlib.suppress(Exception):
+                await socket.close(code=1008)
             return
         employee = rt.directory.employee(str(start.get("employee_id", "")))
         if start.get("type") != "start" or not employee:
             await emit({"type": "error", "message": "unknown employee", "fatal": True})
             await socket.close(code=1008)
             return
-        if not rt.check_code(start.get("code")):
-            await emit({"type": "error", "message": "wrong access code", "fatal": True})
+        client = client_address(socket.headers, socket.client.host if socket.client else None)
+        tier, status = check_caller(client, str(start.get("code") or ""))
+        if not tier:
+            message = "wrong access code" if status == 403 else "too many wrong codes; wait a bit"
+            await emit({"type": "error", "message": message, "fatal": True})
             await socket.close(code=1008)
             return
-        if not rt.allow_new_session(time.time()):
-            await emit({"type": "error", "message": BUSY_MESSAGE, "fatal": True})
+        try:
+            wanted = str(start.get("workspace") or "")
+            if tier == "guest" and workspace_id(wanted) == SHARED:
+                raise ValueError("guests have their own register")
+            # In a thread: a first visit seeds the workspace, which must not stall other sessions.
+            ws = await asyncio.to_thread(rt.workspaces.get, wanted)
+        except ValueError:
+            await emit({"type": "error", "message": "bad workspace id", "fatal": True})
+            await socket.close(code=1008)
+            return
+        # The hour first: a refusal there must not use up one of today's sessions.
+        plan, reason = plans(rt.settings)[tier], None
+        if not rt.hourly.take(tier, plan.sessions_per_hour):
+            reason = "hour"
+        else:
+            try:
+                left = await asyncio.to_thread(
+                    rt.daily.take, f"sessions_{tier}", plan.sessions_per_day
+                )
+                reason = None if left else "day"
+            except QuotaUnavailable:
+                reason = "unknown"  # fail closed
+        if reason:
+            await emit(
+                {
+                    "type": "error",
+                    "message": refusal(reason, plan),
+                    "video_url": rt.settings.video_url,
+                    "fatal": True,
+                }
+            )
             await socket.close(code=1013)
             return
 
@@ -405,13 +491,14 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         session = LiveSession(
             session_id=session_id,
             employee_id=employee["id"],
-            gate=rt.gate,
-            directory=rt.directory,
+            gate=ws.gate,
+            directory=ws.directory,
             index=rt.index,
             link_factory=rt.link_factory,
             emit=emit,
             emit_audio=emit_audio,
-            after_commit=rt.after_commit,
+            after_commit=functools.partial(rt.after_commit, ws, tier=tier),
+            voice_number=rt.settings.voice_number,
         )
         try:
             await session.start()
@@ -423,13 +510,14 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             await socket.close(code=1011)
             return
         rt.active[session_id] = session
+        ws.sessions += 1
         await emit(
             {
                 "type": "ready",
                 "session_id": session_id,
                 "model": rt.model_mode,
-                "employee": rt.directory.employee_view(employee["id"]),
-                "limit_seconds": rt.settings.session_time_limit_seconds,
+                "employee": ws.directory.employee_view(employee["id"]),
+                "limit_seconds": plan.session_seconds,
             }
         )
 
@@ -439,16 +527,25 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                 if msg["type"] == "websocket.disconnect":
                     return
                 if msg.get("bytes"):
+                    if len(msg["bytes"]) > MAX_AUDIO_BYTES:
+                        return  # the page never sends this; end the session
                     await session.client_audio(msg["bytes"])
                 elif msg.get("text"):
-                    data = json.loads(msg["text"])
+                    if len(msg["text"]) > MAX_TEXT_BYTES:
+                        return
+                    try:
+                        data = json.loads(msg["text"])
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(data, dict):
+                        continue
                     if data.get("type") == "end":
                         return
                     await session.client_message(data)
 
         tasks = [asyncio.create_task(pump_client()), asyncio.create_task(session.run())]
         try:
-            limit = rt.settings.session_time_limit_seconds
+            limit = plan.session_seconds
             done, _ = await asyncio.wait(tasks, timeout=limit, return_when=asyncio.FIRST_COMPLETED)
             if not done:
                 # Never cut a turn: let a pending read-back, a reply or a commit finish first.
@@ -475,6 +572,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                 t.cancel()
             await session.close()
             rt.active.pop(session_id, None)
+            ws.sessions -= 1
             with contextlib.suppress(Exception):
                 await socket.close()
 

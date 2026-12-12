@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import AsyncIterator
+from functools import lru_cache
 
 from app.config import Settings
 from app.live.link import (
@@ -36,6 +37,26 @@ def configure_vertex_env(settings: Settings) -> None:
     os.environ["GOOGLE_CLOUD_LOCATION"] = settings.live_location
 
 
+@lru_cache(maxsize=2)
+def shared_model(model: str):
+    """One Gemini object, so one client and one set of credentials, for the whole process. A new
+    client per session spent 4 to 7 s on credentials and the first connection before the model
+    could hear anything; with the shared one a session connects in about 0.3 s."""
+    from google.adk.models import Gemini
+
+    return Gemini(model=model)
+
+
+async def warm_up(settings: Settings) -> None:
+    """Fetch the access token when the server starts, not when the first visitor speaks."""
+    configure_vertex_env(settings)
+    try:
+        client = shared_model(settings.live_model)._live_api_client
+        await client._api_client._async_access_token()
+    except Exception:  # best effort: the first session then pays for it, as before
+        log.warning("could not warm up the live client", exc_info=True)
+
+
 class AdkLink:
     def __init__(self, settings: Settings, spec: SessionSpec) -> None:
         from google.adk.agents import LlmAgent
@@ -55,7 +76,7 @@ class AdkLink:
             )
         agent = LlmAgent(
             name="askfirst",
-            model=settings.live_model,
+            model=shared_model(settings.live_model),
             instruction=spec.system_prompt,
             tools=list(spec.tools.values()),
             generate_content_config=gen_config,
@@ -78,12 +99,21 @@ class AdkLink:
             custom_vocabulary=[v for v in spec.vocabulary if "confirm" not in v.lower()][:100]
             or None,
         )
+        realtime = None
+        if spec.own_turns:
+            realtime = types.RealtimeInputConfig(
+                automatic_activity_detection=types.AutomaticActivityDetection(disabled=True)
+            )
         self.run_config = RunConfig(
+            realtime_input_config=realtime,
             streaming_mode=StreamingMode.BIDI,
             response_modalities=[types.Modality.AUDIO],
             speech_config=speech,
             input_audio_transcription=input_tx,
-            output_audio_transcription=types.AudioTranscriptionConfig(),
+            # Without hints the transcript of spoken Hindi sometimes comes back in Urdu script.
+            output_audio_transcription=types.AudioTranscriptionConfig(
+                language_codes=["en-IN", "hi-IN", "mr-IN", "ta-IN"]
+            ),
             session_resumption=types.SessionResumptionConfig(),
             context_window_compression=types.ContextWindowCompressionConfig(
                 trigger_tokens=100_000,
@@ -93,6 +123,12 @@ class AdkLink:
 
     async def send_audio(self, pcm16k: bytes) -> None:
         self.queue.send_realtime(self.types.Blob(data=pcm16k, mime_type="audio/pcm;rate=16000"))
+
+    async def mark_turn(self, started: bool) -> None:
+        if started:
+            self.queue.send_activity_start()
+        else:
+            self.queue.send_activity_end()
 
     async def send_text(self, text: str) -> None:
         self.queue.send_content(

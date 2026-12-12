@@ -246,6 +246,14 @@ def test_cancel_closes_pending(gate, store):
 # ---------------------------------------------------------------- rule 5: expiry, idempotency
 
 
+def test_the_60_seconds_start_when_the_read_back_ends(gate, store, clock):
+    r = gate.propose("S1", "E101", "log_spend_exception", SPEND)
+    clock.advance(25)  # a long read-back
+    gate.mark_read_back("S1", r.action_id)
+    clock.advance(59)
+    assert gate.on_user_transcript("S1", "confirm").committed
+
+
 def test_pending_expires_after_60_seconds(gate, store, clock):
     p = propose_and_read_back(gate)
     clock.advance(60)
@@ -414,11 +422,9 @@ def test_approval_read_back_names_the_approver(gate):
 
 
 def test_spoken_read_back_says_amount_once(gate):
-    from app.gate.actions import spoken
-
-    text = gate.propose("S1", "E101", "log_spend_exception", SPEND).read_back
-    assert "4,20,000" in text  # screen
-    assert "4,20,000" not in spoken(text) and "four lakh twenty thousand rupees" in spoken(text)
+    r = gate.propose("S1", "E101", "log_spend_exception", SPEND)
+    assert "4,20,000" in r.read_back  # screen
+    assert "4,20,000" not in r.speech and "four lakh twenty thousand rupees" in r.speech
 
 
 # ---------------------------------------------------------------- echo defence
@@ -503,3 +509,19 @@ def test_nobody_approves_their_own_request(gate, store):
     assert result.outcome is Outcome.FORBIDDEN
     assert store.get_record(ref)["status"] == "awaiting_approver"
     assert p.outcome is Outcome.PROPOSED
+
+
+def test_the_same_action_is_not_prepared_again_right_after_it_was_done(gate, store, clock):
+    """Seen live: the model prepared the request again a few seconds after it was sent."""
+    p = propose_and_read_back(gate)
+    assert gate.on_user_transcript("S1", "confirm").committed
+    clock.advance(4)
+    again = {**SPEND, "justification": "The same thing in other words"}
+    r = gate.propose("S1", "E101", "log_spend_exception", again)
+    assert r.outcome is Outcome.ALREADY_COMMITTED and r.reference == "SE-0001"
+    assert store.open_pending("S1") is None and len(store.records()) == 1
+    other = gate.propose("S1", "E101", "log_spend_exception", {**SPEND, "amount_inr": 99_000})
+    assert other.outcome is Outcome.PROPOSED  # a different action is fine at once
+    clock.advance(60)  # and later the same one can be asked for again
+    assert gate.propose("S1", "E101", "log_spend_exception", again).outcome is Outcome.PROPOSED
+    assert p.action_id

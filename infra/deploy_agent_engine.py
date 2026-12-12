@@ -7,7 +7,9 @@ It stages agent_engine/askfirst (root_agent) with the app, data and policies fol
 deployed agent runs the same tools, gate and Firestore store as the voice app. It runs as the
 Cloud Run service account (askfirst-run), which already has the Vertex AI, Firestore and
 BigQuery roles; the person deploying needs Service Account User on it (project owners have it).
-Re-running updates the same instance (matched by display name). Idle time is not billed.
+Re-running updates the same instance (matched by display name) and applies the settings in
+agent_engine/askfirst/.agent_engine_config.json: 0 idle instances, 1 vCPU, 2 GiB. To change only
+those settings, without a build, use infra/agent_engine_idle.py.
 
 Deployed instance (6 Dec 2026):
 projects/241155576748/locations/asia-south1/reasoningEngines/8302359524778442752

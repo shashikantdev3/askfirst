@@ -33,6 +33,9 @@ BABBLE_LINES = [
 ]
 
 
+DIGITS = dict(
+    zip("23456789", ("two", "three", "four", "five", "six", "seven", "eight", "nine"), strict=True)
+)
 ALL_TYPES = ("answer", "follow_up", "action", "escalation")
 
 
@@ -47,6 +50,12 @@ def plan() -> list[tuple[str, str]]:
     items += [(f"{c['id']}_a", c["answer_if_asked"]) for c in every if c.get("answer_if_asked")]
     items += [(f"{c['id']}_f", c["follow_up_reply"]) for c in every if c.get("follow_up_reply")]
     items += list(PHRASES.items())
+    items += [
+        (f"confirm_{a}{b}", f"Confirm, {DIGITS[a]} {DIGITS[b]}.")
+        for a in DIGITS
+        for b in DIGITS
+        if a != b
+    ]
     items += [(f"babble_{i}", t) for i, t in enumerate(BABBLE_LINES)]
     return items
 
@@ -76,7 +85,7 @@ def main() -> int:
     print("voices:", voices)
     for vi, voice in enumerate(voices):
         for name, text in items:
-            if name.startswith("babble") and vi > 0:
+            if name.startswith(("babble", "confirm_")) and vi > 0:
                 continue
             target = OUT / f"{name}_v{vi}.wav"
             if target.exists():

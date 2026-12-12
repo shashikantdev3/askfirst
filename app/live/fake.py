@@ -52,6 +52,9 @@ class FakeLink:
         kind = "server" if text.startswith(SERVER_PREFIX) else "typed"
         await self.brain(self, kind, text)
 
+    async def mark_turn(self, started: bool) -> None:
+        return None
+
     async def events(self) -> AsyncIterator[LinkEvent]:
         while True:
             item = await self.queue.get()
@@ -69,6 +72,10 @@ class FakeLink:
         mid = len(text) // 2
         await self.queue.put(UserTranscript(text[:mid]))
         await self.queue.put(UserTranscript(text[mid:], finished=True))
+        for _ in range(50):  # like the real model: the transcript arrives before the tool call
+            if self.queue.empty():
+                break
+            await asyncio.sleep(0)
         await self.brain(self, "speech", text)
 
     async def say(self, text: str) -> None:

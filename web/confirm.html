@@ -15,7 +15,7 @@
         <small>Confirm an action prepared in Gemini Enterprise. Typed chat cannot confirm it.</small></div>
     </div>
   </header>
-  <div class="wrap" style="max-width: 640px;">
+  <div class="wrap narrow">
     <section class="card" id="card">
       <h2 id="title">Loading</h2>
       <p id="readback" class="readback"></p>
@@ -26,53 +26,11 @@
         <button id="cancel" class="ghost">Cancel</button>
       </div>
       <p id="msg" class="hint" role="status"></p>
+      <p id="next" hidden><a class="link" id="approver-link" href="/approver">Open the approver page</a></p>
       <p class="fineprint">Nothing changes until you press Confirm. It is bound to exactly these details;
         if they change, the action must be prepared again.</p>
     </section>
   </div>
-<script type="module">
-const $ = (id) => document.getElementById(id);
-const actionId = location.pathname.split("/").pop();
-const params = new URLSearchParams(location.search);
-const LABELS = { log_spend_exception: "Log a spend exception", file_compliance_ticket: "File a compliance ticket",
-  request_approval: "Send an approval request" };
-const cfg = await (await fetch("/api/config")).json();
-$("code-row").hidden = !cfg.needs_code;
-$("code").value = params.get("code") || "";
-let card = null;
-const FIELD_LABELS = { amount_inr: "Amount", clause_id: "Clause", approver_id: "Approver" };
-
-async function load() {
-  const r = await fetch(`/api/pending/${encodeURIComponent(actionId)}?code=${encodeURIComponent($("code").value)}`);
-  if (r.status === 403) { $("title").textContent = "Enter the demo access code"; $("code").onchange = load; return; }
-  if (!r.ok) { $("title").textContent = "No such action"; return; }
-  card = await r.json();
-  $("title").textContent = LABELS[card.kind] || card.kind;
-  $("readback").textContent = card.read_back.replace(/ Say confirm to go ahead, or tell me what to change\.$/, "");
-  $("fields").replaceChildren();
-  for (const [k, v] of Object.entries(card.fields)) {
-    const dt = document.createElement("dt"); dt.textContent = FIELD_LABELS[k] || k.replace(/_/g, " ");
-    const dd = document.createElement("dd");
-    dd.textContent = k === "amount_inr" ? `Rs ${Number(v).toLocaleString("en-IN")}` : v;
-    $("fields").append(dt, dd);
-  }
-  const open = ["proposed", "read_back"].includes(card.state) && card.seconds_left > 0;
-  $("buttons").hidden = !open;
-  $("msg").textContent = open ? `Open for ${card.seconds_left} more seconds.` :
-    card.reference ? `Done: ${card.reference}.` : `This action is ${card.state}. Nothing was done.`;
-}
-
-async function act(kind) {
-  const r = await fetch(`/api/pending/${encodeURIComponent(actionId)}/${kind}`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fields_hash: card.fields_hash, code: $("code").value }) });
-  const out = await r.json();
-  $("buttons").hidden = true;
-  $("msg").textContent = out.message || out.detail;
-}
-$("confirm").onclick = () => act("confirm");
-$("cancel").onclick = () => act("cancel");
-load();
-</script>
+<script src="/static/confirm.js" type="module"></script>
 </body>
 </html>

@@ -45,12 +45,26 @@ class PendingAction:
     state: PendingState = PendingState.PROPOSED
     reasks: int = 0
     reference: str | None = None
+    # The number step-up. screen_number is shown only on the user's card: see public_dict().
+    number_required: bool = False
+    screen_number: str | None = None
+    number_tries: int = 0
+    voice_off: bool = False  # too many wrong numbers: only the button confirms this action
+    language: str = "en"
+    speech: str | None = None  # the read-back as the agent says it; read_back is the card's text
 
     def to_dict(self) -> dict[str, Any]:
         d = self.__dict__.copy()
         d["kind"] = str(self.kind)
         d["tier"] = str(self.tier)
         d["state"] = str(self.state)
+        return d
+
+    def public_dict(self) -> dict[str, Any]:
+        """Everything except the number on the screen. Use this for anything that is not the
+        store or the user's own card."""
+        d = self.to_dict()
+        d.pop("screen_number")
         return d
 
 

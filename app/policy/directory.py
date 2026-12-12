@@ -18,6 +18,8 @@ from typing import Any
 
 from app.config import ROOT
 from app.gate.actions import ActionKind, SpendExceptionFields, Tier
+from app.gate.gate import Escalation
+from app.gate.numbers import format_inr
 
 DATA_DIR = ROOT / "data"
 MAX_EXCEPTIONS_PER_QUARTER = 2  # PRC-4.4
@@ -178,11 +180,38 @@ class Directory:
                 return director, "PRC-4.4", "both spend exceptions this quarter are used"
         boss = self.approver_for(employee_id, amount)
         if boss:
-            return boss, "PRC-5.1", "it is above the exception ceiling"
+            ceiling, own = emp["exception_ceiling_inr"], emp["approval_limit_inr"]
+            if amount > ceiling:
+                why = f"it is above the exception ceiling of Rs {format_inr(ceiling)}"
+            elif amount > own:
+                why = f"it is above the requester's own limit of Rs {format_inr(own)}"
+            else:
+                why = "the requester asked for an approval"
+            return boss, "PRC-5.1", why
         return None
 
-    def escalation_note(self, employee_id: str, kind: Any, fields: Any) -> str | None:
+    def reason_for(self, employee_id: str, fields: dict[str, Any]) -> str:
+        """Why an approval request goes to an approver, written by the server for the approver
+        page. A model is never asked for it: a wrong reason would mislead the approver."""
+        vendor = self.vendor_in(str(fields.get("subject", "")), str(fields.get("summary", "")))
+        found = self.route(
+            employee_id,
+            amount=fields.get("amount_inr"),
+            vendor=vendor,
+            clause=str(fields.get("clause_id", "")),
+        )
+        if not found:
+            return f"Clause {fields.get('clause_id')} sends this to an approver."
+        _boss, clause, why = found
+        return f"{why[:1].upper()}{why[1:]} (clause {clause})."
+
+    def escalation_note(self, employee_id: str, kind: Any, fields: Any) -> Escalation | None:
         """For a spend exception the user cannot confirm: why, under which clause, and who."""
+
+        def card(boss, clause: str, why: str) -> str:
+            who = f" {boss['name']}, {boss['title'].split(',')[0]}, can approve it." if boss else ""
+            return f"{why[:1].upper()}{why[1:]} (clause {clause}). Nothing was saved.{who}"
+
         if str(kind) != "log_spend_exception":
             return None
         vendor = self.vendor_exact(getattr(fields, "vendor", ""))
@@ -193,16 +222,18 @@ class Directory:
                 if boss
                 else ""
             )
-            return f"Reason: the vendor is not on the approved list (clause PRC-4.3).{who}"
+            why = "the vendor is not on the approved list"
+            return Escalation(f"Reason: {why} (clause PRC-4.3).{who}", card(boss, "PRC-4.3", why))
         found = self.route(
             employee_id, amount=fields.amount_inr, vendor=vendor or None, clause=fields.clause_id
         )
         if not found:
             return None
         boss, clause, why = found
-        return (
+        return Escalation(
             f"Reason: {why} (clause {clause}). The approver is {boss['name']}, {boss['title']} "
-            f"(id {boss['id']}). Use that id and clause in request_approval."
+            f"(id {boss['id']}). Use that id and clause in request_approval.",
+            card(boss, clause, why),
         )
 
     # ------------------------------------------------------------ field defaults

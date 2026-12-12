@@ -1,15 +1,19 @@
 // AskFirst client: sign in, stream mic audio, play the agent, show transcript, clauses and the
 // pending action card. All text from the server is inserted with textContent.
 
+import { LABELS, api, demoCode, fillFields, inr, loadConfig, params, setDemoCode, workspace } from "./common.js";
+
 const $ = (id) => document.getElementById(id);
-const params = new URLSearchParams(location.search);
-const state = { ws: null, pending: null, cfg: null, code: "", mic: null, agentBubble: null,
-  userBubble: null, timer: null, started: 0, limit: 600, expiryTimer: null, outcomeTimer: null };
+const state = { ws: null, pending: null, cfg: null, mic: null, logTimer: null, agentBubble: null,
+  userBubble: null, timer: null, started: 0, limit: 600, expiryTimer: null, outcomeTimer: null, replyMs: null };
 
 // ---------------------------------------------------------------- setup
 
 async function init() {
-  const cfg = await (await fetch("/api/config")).json();
+  $("start").disabled = true;
+  const cfg = await loadConfig(() => { $("start").textContent = "Waking up the demo"; });
+  $("start").textContent = "Start";
+  $("start").disabled = false;
   state.cfg = cfg;
   $("model-badge").textContent = cfg.model === "live" ? "Gemini Live" : `offline: ${cfg.model} model`;
   $("model-badge").classList.toggle("warn", cfg.model !== "live");
@@ -21,18 +25,25 @@ async function init() {
   }
   if (params.get("as")) $("employee").value = params.get("as");
   $("code-row").hidden = !cfg.needs_code;
-  $("code").value = params.get("code") || "";
-  $("debug").hidden = params.get("debug") !== "1";
+  $("code").value = demoCode();
+  $("floor-row").hidden = cfg.voice_number === "off";
+  showLog(params.get("debug") === "1");
+  $("log-toggle").onclick = () => showLog($("debug").hidden);
+  $("shop-floor").onchange = () => send({ type: "shop_floor", on: $("shop-floor").checked });
+  for (const b of $("try").querySelectorAll("button")) {
+    b.onclick = () => send({ type: "text", text: b.textContent });
+  }
+  trySaying(0);
   $("start").onclick = start;
 }
 
 function start() {
-  state.code = $("code").value.trim();
+  setDemoCode($("code").value);
   $("signin-error").textContent = "";
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => ws.send(JSON.stringify({ type: "start", employee_id: $("employee").value, code: state.code }));
+  ws.onopen = () => ws.send(JSON.stringify({ type: "start", employee_id: $("employee").value, code: demoCode(), workspace }));
   ws.onmessage = (m) => (typeof m.data === "string" ? onEvent(JSON.parse(m.data)) : playPcm(m.data));
   ws.onclose = () => {
     stopMic(); setTimer(null);
@@ -40,6 +51,12 @@ function start() {
     offerRestart();
   };
   state.ws = ws;
+}
+
+// What to say next, following the steps in the README. It only ever moves forward.
+function trySaying(step) {
+  state.tryStep = Math.max(step, state.tryStep || 0);
+  for (const b of $("try").querySelectorAll("button")) b.hidden = Number(b.dataset.step) !== state.tryStep;
 }
 
 // ---------------------------------------------------------------- server events
@@ -57,7 +74,9 @@ function onEvent(ev) {
       addSystem(ev.model === "live" ? "Connected. Tap to talk." :
         'Offline model. Type questions; type "/say confirm" to simulate speaking.');
       loadRecords();
-      if (!$("debug").hidden) pollAudit();
+      $("log-toggle").hidden = false;
+      if ($("shop-floor").checked) send({ type: "shop_floor", on: true });
+      pollAudit();
       break;
     }
     case "transcript":
@@ -72,6 +91,11 @@ function onEvent(ev) {
     case "gate":
       onGate(ev);
       break;
+    case "voice_number":
+      $("floor-row").classList.toggle("on", ev.on);
+      $("floor-note").textContent = ev.reason === "background noise"
+        ? "on: background noise heard, voice confirm needs the number" : FLOOR_NOTE;
+      break;
     case "interrupted":
       stopPlayback();
       state.agentBubble = null;
@@ -85,8 +109,8 @@ function onEvent(ev) {
       offerRestart();
       break;
     case "error":
-      if ($("app").hidden) $("signin-error").textContent = ev.message;
-      else addSystem(`Problem: ${ev.message}`);
+      if ($("app").hidden) showProblem($("signin-error"), ev);
+      else showProblem(addSystem(""), ev);
       break;
   }
 }
@@ -101,12 +125,17 @@ function onTranscript(ev) {
     if (role === "user") state.userBubble = bubble; else state.agentBubble = bubble;
   }
   bubble.textContent = role === "agent" ? refsAsWritten(ev.text) : ev.text;
+  if (role === "agent") showReplyTime(bubble); else if (!ev.typed) ear.heardUser = true;
   bubble.classList.toggle("partial", !ev.final);
   if (ev.typed) bubble.classList.add("typed");
   if (ev.echo) bubble.classList.add("echo");
   if (ev.final) {
     if (role === "user") state.userBubble = null; else state.agentBubble = null;
-    if (role === "agent" && isFiller(ev.text)) bubble.remove();
+    if (role === "user" && !ev.echo) trySaying(1);
+    if (role === "agent" && isFiller(ev.text)) {
+      if (bubble.replyMs != null) state.replyMs = bubble.replyMs;  // "Okay.": the next line shows it
+      bubble.remove();
+    }
   }
   if (role === "agent" && ev.clauses && ev.clauses.length) highlightClauses(ev.clauses);
   $("transcript").scrollTop = $("transcript").scrollHeight;
@@ -136,12 +165,23 @@ function offerRestart() {
   $("transcript").scrollTop = $("transcript").scrollHeight;
 }
 
+// A plain sentence, and the video when no session can start.
+function showProblem(el, ev) {
+  el.textContent = ev.message;
+  if (!/^https:\/\//.test(ev.video_url || "")) return;
+  const a = document.createElement("a");
+  a.href = ev.video_url; a.target = "_blank"; a.rel = "noopener"; a.className = "link";
+  a.textContent = "Watch the demo video";
+  el.append(" ", a);
+}
+
 function addSystem(text) {
   const d = document.createElement("div");
   d.className = "bubble system";
   d.textContent = text;
   $("transcript").append(d);
   $("transcript").scrollTop = $("transcript").scrollHeight;
+  return d;
 }
 
 // ---------------------------------------------------------------- clauses
@@ -169,7 +209,9 @@ async function highlightClauses(ids) {
     if (!el) {
       const r = await fetch(`/api/clauses/${encodeURIComponent(id)}`);
       if (!r.ok) continue;
-      el = makeClause(await r.json());
+      const fresh = makeClause(await r.json());
+      // Another partial transcript may have added it while we waited.
+      el = document.querySelector(`.clause[data-id="${CSS.escape(id)}"]`) || fresh;
     }
     el.classList.add("cited");
     $("clauses").prepend(el);
@@ -178,15 +220,25 @@ async function highlightClauses(ids) {
 
 // ---------------------------------------------------------------- pending action card
 
-const LABELS = { log_spend_exception: "Log a spend exception", file_compliance_ticket: "File a compliance ticket",
-  request_approval: "Send an approval request" };
+const FLOOR_NOTE = "voice confirm needs the number on your screen";
 
-const FIELD_LABELS = { amount_inr: "Amount", clause_id: "Clause", approver_id: "Approver" };
+// The action is still waiting: say why that reply did not count, inside its card.
+const NOTICES = {
+  number_required: 'Heard "confirm" without the number. Not accepted.',
+  wrong_number: "That was not the number. Here is a new one.",
+  voice_off: "Voice confirm is off for this action after two wrong numbers. Press Confirm.",
+  spoke_over_agent: "That came while the assistant was speaking. Please say it again.",
+  no_speech: "Not clear above the background noise. Please say it again.",
+  reask: 'Please say "confirm" to go ahead, or cancel.',
+  not_read_back: "Listen to the read-back first.",
+  stale_confirm: "The details changed. Check them again.",
+};
 
 const narrow = window.matchMedia("(max-width: 820px)");
 
 function syncSheet() {
   document.body.classList.toggle("sheet-open", !$("pending-card").hidden || !$("outcome-card").hidden);
+  $("transcript").scrollTop = $("transcript").scrollHeight;
 }
 
 function showPending(p) {
@@ -196,20 +248,21 @@ function showPending(p) {
   clearInterval(state.expiryTimer);
   if (!state.pending) return;
   $("outcome-card").hidden = true;
+  if (p.kind === "log_spend_exception") trySaying(2);
   syncSheet();
   $("pending-card").querySelector("h2").textContent = LABELS[p.kind] || p.kind;
   $("pending-tier").textContent = p.tier === "high" ? "approver decides" : "you confirm";
   $("pending-tier").className = `badge ${p.tier === "high" ? "warn" : ""}`;
   $("pending-readback").textContent = p.read_back;
-  const dl = $("pending-fields");
-  dl.replaceChildren();
-  for (const [k, v] of Object.entries(p.fields)) {
-    const dt = document.createElement("dt"); dt.textContent = FIELD_LABELS[k] || k.replace(/_/g, " ");
-    const dd = document.createElement("dd"); dd.textContent = k === "amount_inr" ? `Rs ${inr(v)}` : v;
-    dl.append(dt, dd);
-  }
-  $("pending-hint").textContent = p.voice_ready ? 'Say "confirm" to go ahead, or say what to change.'
-    : "Listen to the read-back first.";
+  fillFields($("pending-fields"), p.fields);
+  const digits = p.screen_number ? [...p.screen_number].join(" ") : "";
+  $("pending-number").hidden = !digits;
+  $("number-digits").textContent = digits;
+  $("pending-notice").hidden = true;
+  $("pending-hint").textContent = !p.voice_ready ? "Listen to the read-back first."
+    : p.voice_off ? "Press Confirm to go ahead, or say what to change."
+      : digits ? `Say "confirm ${digits}" or press Confirm. Or say what to change.`
+        : 'Say "confirm" to go ahead, or say what to change.';
   const total = 60, endAt = Date.now() + p.seconds_left * 1000;
   const tick = () => {
     const left = Math.max(0, (endAt - Date.now()) / 1000);
@@ -222,11 +275,17 @@ function showPending(p) {
 
 function onGate(ev) {
   if (ev.pending) showPending(ev.pending);
+  if (ev.outcome === "committed") trySaying(3);
+  if (ev.outcome === "needs_approver" || ev.outcome === "submitted_for_approval") trySaying(4);
+  if (state.pending && NOTICES[ev.outcome]) {
+    $("pending-notice").textContent = NOTICES[ev.outcome];
+    $("pending-notice").hidden = false;
+    return;
+  }
   const titles = { committed: "Done", submitted_for_approval: "Sent to the approver",
     cancelled: "Cancelled", needs_approver: "Needs an approver", expired: "Expired",
-    stale_confirm: "Changed, check again", reask: 'Please say "confirm"', not_read_back: "Not yet",
-    invalid: "More details needed", already_committed: "Already done",
-    spoke_over_agent: 'Say "confirm" again', no_speech: 'Say "confirm" again' };
+    stale_confirm: "Changed, check again", invalid: "More details needed",
+    already_committed: "Already done" };
   if (!titles[ev.outcome]) return;
   const card = $("outcome-card");
   card.hidden = false;
@@ -255,7 +314,7 @@ $("cancel-btn").onclick = () => {
 // ---------------------------------------------------------------- records and audit
 
 async function loadRecords() {
-  const r = await fetch(`/api/records?code=${encodeURIComponent(state.code)}`);
+  const r = await api("/api/records");
   if (!r.ok) return;
   const { records } = await r.json();
   const ul = $("records");
@@ -279,22 +338,33 @@ async function loadRecords() {
 }
 $("refresh").onclick = loadRecords;
 
+function showLog(on) {
+  $("debug").hidden = !on;
+  document.body.classList.toggle("log-open", on);
+  $("log-toggle").textContent = on ? "Hide gate log" : "Show gate log";
+  $("log-toggle").setAttribute("aria-pressed", String(on));
+  pollAudit();
+  if (on && narrow.matches) $("debug").scrollIntoView({ behavior: "smooth" });
+}
+
 async function pollAudit() {
-  if (!state.ws || state.ws.readyState > 1) return;
-  const r = await fetch(`/api/audit?code=${encodeURIComponent(state.code)}&limit=40`);
+  clearTimeout(state.logTimer);
+  if ($("debug").hidden || !state.ws || state.ws.readyState > 1) return;
+  const r = await api("/api/audit?limit=40");
   if (r.ok) {
     const { rows } = await r.json();
     const ol = $("audit");
     ol.replaceChildren();
-    for (const row of rows.slice().reverse()) {
+    for (const row of rows.filter((r) => r.event !== "latency").reverse()) {
       const li = document.createElement("li");
-      li.className = `o-${row.event === "echo" ? "echo" : row.outcome}`;
+      li.className = `o-${row.event === "echo" ? "echo" : row.event === "number" ? "number" : row.outcome}`;
       const why = row.reason ? ` (${row.reason})` : "";
       li.textContent = `${row.event} / ${row.source} -> ${row.outcome}${why}${row.text ? `: "${row.text}"` : ""}${row.reference ? ` ${row.reference}` : ""}`;
       ol.append(li);
     }
   }
-  setTimeout(pollAudit, 1500);
+  clearTimeout(state.logTimer);
+  state.logTimer = setTimeout(pollAudit, 1500);
 }
 
 // ---------------------------------------------------------------- typed input
@@ -324,11 +394,13 @@ async function startMic() {
     const node = new AudioWorkletNode(ctx, "pcm-capture");
     node.port.onmessage = ({ data }) => {
       if (state.ws && state.ws.readyState === 1) state.ws.send(data.pcm);
+      hearLevel(data.db);
       drawLevel(data.peak);
     };
     src.connect(node);
     state.mic = { stream, ctx };
     $("mic").setAttribute("aria-pressed", "true");
+    document.body.classList.add("mic-on");
     $("mic-label").textContent = "Listening";
     $("mic").title = "Listening. Tap to mute the microphone";
   } catch (err) {
@@ -342,6 +414,7 @@ function stopMic() {
   state.mic.ctx.close();
   state.mic = null;
   $("mic").setAttribute("aria-pressed", "false");
+  document.body.classList.remove("mic-on");
   $("mic-label").textContent = "Tap to talk";
   $("mic").title = "Talk";
   drawLevel(0);
@@ -352,6 +425,46 @@ function drawLevel(peak) {
   c.clearRect(0, 0, 300, 6);
   c.fillStyle = "#0f766e";
   c.fillRect(0, 0, Math.min(300, peak * 600), 6);
+}
+
+// ---------------------------------------------------------------- reply time
+// From the end of the user's speech, judged from the microphone level, to the moment the first
+// agent audio plays. The level has to stand 7 dB above the room's floor in 3 of the last 5 chunks
+// (40 ms each), so one bang on a shop floor is not speech. Shown on every spoken reply.
+
+const ear = { floor: [], recent: [], speechEnd: 0, replyStart: 0, heardUser: false };
+
+function hearLevel(db) {
+  ear.floor.push(db);
+  if (ear.floor.length > 200) ear.floor.shift();
+  const floor = [...ear.floor].sort((a, b) => a - b)[Math.floor(ear.floor.length / 5)];
+  ear.recent.push(db > Math.max(floor + 7, -50));
+  if (ear.recent.length > 5) ear.recent.shift();
+  if (ear.recent.at(-1) && ear.recent.filter(Boolean).length >= 3) ear.speechEnd = performance.now();
+}
+
+function replyStarts(inMs) {
+  const at = performance.now() + inMs;
+  if (ear.heardUser && ear.speechEnd > ear.replyStart) {
+    const ms = Math.round(at - ear.speechEnd);
+    if (ms > 0) {
+      state.replyMs = ms;
+      send({ type: "latency", ms });
+      if (state.agentBubble) showReplyTime(state.agentBubble);
+    }
+  }
+  ear.replyStart = at;
+  ear.heardUser = false;
+}
+
+function showReplyTime(bubble) {
+  if (state.replyMs != null && bubble.replyMs == null) { bubble.replyMs = state.replyMs; state.replyMs = null; }
+  if (bubble.replyMs == null) return;
+  const chip = document.createElement("span");
+  chip.className = "reply-time";
+  chip.textContent = `Replied in ${(bubble.replyMs / 1000).toFixed(1)} s`;
+  chip.title = "From the end of your speech, by microphone level, to the first sound of the reply";
+  bubble.append(chip);
 }
 
 // ---------------------------------------------------------------- playback (24 kHz PCM)
@@ -367,6 +480,7 @@ function playPcm(buf) {
   const src = player.ctx.createBufferSource();
   src.buffer = audio;
   src.connect(player.ctx.destination);
+  if (player.at <= player.ctx.currentTime) replyStarts(30);  // silence until now: a new reply
   player.at = Math.max(player.at, player.ctx.currentTime + 0.03);
   src.start(player.at);
   player.at += audio.duration;
@@ -382,8 +496,6 @@ function stopPlayback() {
 
 // ---------------------------------------------------------------- helpers
 
-function inr(n) { return Number(n).toLocaleString("en-IN"); }
-
 function personName(id) {
   const e = (state.cfg && state.cfg.employees || []).find((x) => x.id === id);
   return e ? e.name : id;
@@ -396,7 +508,8 @@ function setTimer(startMs) {
   let warned = false;
   const tick = () => {
     const left = Math.max(0, state.limit - Math.floor((Date.now() - startMs) / 1000));
-    $("timer").textContent = `Session: ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left`;
+    $("timer").textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left`;
+    $("timer").classList.toggle("soon", left <= 120);
     $("timer").classList.toggle("warn", left <= 30);
     if (left <= 30 && !warned) {
       warned = true;
@@ -407,4 +520,4 @@ function setTimer(startMs) {
   state.timer = setInterval(tick, 1000);
 }
 
-init();
+init().catch((err) => { $("signin-error").textContent = err.message; });

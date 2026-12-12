@@ -4,7 +4,6 @@ import asyncio
 import json
 
 from app.agents.summariser import TemplateSummariser, build_case
-from app.policy.corpus import clause_by_id
 from app.policy.directory import load_directory
 from app.store.cloud import BigQueryAudit
 from app.store.docstore import DocStore, MemoryDB
@@ -64,10 +63,11 @@ def test_template_summary_flags_risk():
     case = build_case(
         record,
         d.employee("E101"),
-        [clause_by_id()["PRC-3.4"].to_dict()],
         d.vendor_exact("Zentrix Fasteners"),
     )
     text = asyncio.run(TemplateSummariser().summarise(case))
     assert "Shashikant Dev" in text and "forty thousand rupees" in text
-    assert "high risk" in text
+    assert "high-risk vendor" in text
+    reason = d.reason_for("E101", record["fields"])
+    assert reason == "Zentrix Fasteners is a high-risk vendor (clause PRC-3.4)."
     assert "approve" not in text.lower().replace("approver", "")  # no recommendation

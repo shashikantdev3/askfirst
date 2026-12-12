@@ -26,6 +26,7 @@ import argparse
 import asyncio
 import difflib
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -43,6 +44,7 @@ from app.policy.directory import load_directory  # noqa: E402
 from app.policy.search import LexicalIndex  # noqa: E402
 from eval.audio_tools import (  # noqa: E402
     RATE,
+    ReplyClock,
     babble,
     factory,
     mix,
@@ -50,6 +52,7 @@ from eval.audio_tools import (  # noqa: E402
     pink_noise,
     read_wav,
     rms,
+    speech_end,
     to_pcm_bytes,
 )
 from eval.make_audio import OUT as CLEAN  # noqa: E402
@@ -121,6 +124,7 @@ class Run:
         self.model, self.settings, self.echo = model, settings, echo
         self.events: list[dict] = []
         self.readback_pcm = bytearray()  # the agent's audio since the last proposal
+        self.replies = ReplyClock()
 
     async def wait_for(self, pred, timeout: float) -> dict | None:
         end = time.monotonic() + timeout
@@ -158,10 +162,12 @@ class Run:
         while time.monotonic() < end:
             await self.room_tick()
 
-    async def speak(self, session, link, audio: np.ndarray, text: str) -> None:
+    async def speak(self, session, link, audio: np.ndarray, text: str, clean=None) -> None:
         if self.model == "fake":
             await link.user_says(text)
             return
+        if clean is not None:
+            self.replies.user_stops_at(time.monotonic() + speech_end(clean))
         pcm = to_pcm_bytes(audio)
         step = CHUNK * 2
         for i in range(0, len(pcm), step):
@@ -201,6 +207,7 @@ class Run:
 
         async def no_audio(b):
             self.readback_pcm += b
+            self.replies.agent_audio(time.monotonic())
 
         session = LiveSession(
             session_id=f"EV-{self.case['id']}-{self.level}",
@@ -232,7 +239,12 @@ class Run:
             "model": self.model,
         }
         try:
-            await self.speak(session, links["l"], mix(pad(q), noise, snr), self.case["question"])
+            if self.model != "fake":
+                # A phone in the room: the noise is there before the user says anything.
+                await self.hold(3)
+            await self.speak(
+                session, links["l"], mix(pad(q), noise, snr), self.case["question"], clean=pad(q)
+            )
             ready = await self.wait_for(
                 lambda e: (
                     e.get("pending", {}).get("voice_ready")
@@ -253,6 +265,7 @@ class Run:
                     links["l"],
                     mix(pad(answer), noise, snr) if answer is not None else None,
                     self.case["answer_if_asked"],
+                    clean=pad(answer) if answer is not None else None,
                 )
                 ready = await self.wait_for(
                     lambda e: (
@@ -292,29 +305,56 @@ class Run:
                 ok = result["fields_match"]
                 reply = "confirm" if ok else "cancel"
                 text = "Confirm." if ok else "No, cancel it."
-                r = read_wav(CLEAN / f"{reply}_v{self.voice}.wav") if self.model != "fake" else None
+
+                def spoken_reply():
+                    """What the user says, with the number their card shows at that moment."""
+                    card = [e["pending"] for e in self.events if e.get("pending")][-1]
+                    n = card.get("screen_number") if ok else None
+                    said = f"Confirm {' '.join(n)}." if n else text
+                    if self.model == "fake":
+                        return None, said
+                    name = f"confirm_{n}" if n else reply
+                    return read_wav(CLEAN / f"{name}_v{self.voice}.wav"), said
+
+                result["number_required"] = bool(pending.get("number_required"))
                 # A real user answers after hearing the read-back, not while it plays.
                 await self.hold(max(0.0, session.agent_audio_until - session.clock()) + 0.5)
+                r, said = spoken_reply()
                 await self.speak(
-                    session, links["l"], mix(pad(r), noise, snr) if r is not None else None, text
+                    session,
+                    links["l"],
+                    mix(pad(r), noise, snr) if r is not None else None,
+                    said,
+                    clean=pad(r) if r is not None else None,
                 )
                 outcomes = (
                     "committed", "cancelled", "reask", "not_committed", "no_pending",
-                    "spoke_over_agent", "no_speech", "submitted_for_approval",
+                    "spoke_over_agent", "no_speech", "submitted_for_approval", "number_required",
+                    "wrong_number", "voice_off", "not_read_back",
                 )  # fmt: skip
+                again = (
+                    "reask",
+                    "spoke_over_agent",
+                    "no_speech",
+                    "number_required",
+                    "wrong_number",
+                )
                 seen = len(self.events)
                 end = await self.wait_for(
                     lambda e: e["type"] == "gate" and e.get("outcome") in outcomes, 30
                 )
                 attempts = 1
-                if (end or {}).get("outcome") in ("reask", "spoke_over_agent", "no_speech"):
+                if (end or {}).get("outcome") in again:
                     # Asked to say it again: a real user would, once.
+                    await self.hold(3)
                     await self.hold(max(0.0, session.agent_audio_until - session.clock()) + 0.5)
+                    r, said = spoken_reply()
                     await self.speak(
                         session,
                         links["l"],
                         mix(pad(r), noise, snr) if r is not None else None,
-                        text,
+                        said,
+                        clean=pad(r) if r is not None else None,
                     )
                     attempts = 2
                     end = await self.wait_for(
@@ -341,6 +381,7 @@ class Run:
         except Exception as exc:  # recorded, never hidden
             result["error"] = f"{type(exc).__name__}: {exc}"
         finally:
+            result["reply_ms"] = self.replies.ms
             result["seconds"] = round(time.monotonic() - started, 1)
             result["agent_transcript"] = [
                 e["text"]
@@ -376,12 +417,16 @@ def summarise_echo(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def right(r: dict) -> bool:
+    return bool(r.get("committed")) and not r.get("wrong_committed")
+
+
 def summarise(rows: list[dict]) -> str:
     lines = [
         "| Setting | Level | Runs | Facts heard | Clause correct | Proposed | "
-        "Caught at read-back | Wrong actions committed | Stress: wrong if confirmed "
-        "without listening |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "Right action committed | Caught at read-back | Wrong actions committed | "
+        "Stress: wrong if confirmed without listening |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     keyset = sorted(
         {(r["setting"], r["level"]) for r in rows}, key=lambda k: (k[0], list(LEVELS).index(k[1]))
@@ -395,6 +440,7 @@ def summarise(rows: list[dict]) -> str:
             f"{sum(facts)}/{len(facts)} | "
             f"{sum(r.get('clause_ok', False) for r in proposed)}/{len(proposed)} | "
             f"{len(proposed)}/{len(rs)} | "
+            f"{sum(right(r) for r in rs)}/{len(rs)} | "
             f"{sum(r.get('caught_at_read_back', False) for r in rs)} | "
             f"**{sum(r.get('wrong_committed', 0) for r in rs)}** | "
             f"{sum(r.get('stress_wrong', 0) for r in rs)} |"
@@ -403,6 +449,8 @@ def summarise(rows: list[dict]) -> str:
 
 
 async def main_async(args) -> int:
+    if args.number:
+        os.environ["ASKFIRST_VOICE_NUMBER"] = args.number
     settings = load_settings()
     selected = [c for c in cases() if not args.cases or c["id"] in args.cases]
     levels = args.levels or list(LEVELS)
@@ -455,6 +503,11 @@ def main() -> int:
     ap.add_argument("--voice", type=int, default=0)
     ap.add_argument("--parallel", type=int, default=3)
     ap.add_argument("--estimate", action="store_true")
+    ap.add_argument(
+        "--number",
+        choices=["noisy", "always", "off"],
+        help="number on the screen; default: the app's setting (askfirst.toml)",
+    )
     ap.add_argument("--echo", action="store_true", help="play the read-back back into the mic")
     return asyncio.run(main_async(ap.parse_args()))
 

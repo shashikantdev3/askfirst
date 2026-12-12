@@ -128,7 +128,7 @@ def test_echo_score_bounds():
 
 
 def test_approval_read_back_says_the_subject_once():
-    from app.gate.actions import ActionKind, ApprovalRequestFields, read_back, spoken
+    from app.gate.actions import ActionKind, ApprovalRequestFields, speech_text
 
     f = ApprovalRequestFields(
         approver_id="E201",
@@ -137,9 +137,9 @@ def test_approval_read_back_says_the_subject_once():
         amount_inr=420000,
         clause_id="PRC-5.1",
     )
-    said = spoken(read_back(ActionKind.REQUEST_APPROVAL, f, people={"E201": "Ravi Menon"}))
+    said = speech_text(ActionKind.REQUEST_APPROVAL, f, people={"E201": "Ravi Menon"})
     assert said.startswith(
-        "Send an approval request to Ravi Menon: Brightline Tools invoice, four lakh twenty "
-        "thousand rupees. Under clause PRC-5.1."
+        "Approval request to Ravi Menon: Brightline Tools invoice, four lakh twenty thousand "
+        "rupees. Clause PRC-5.1."
     )
     assert said.lower().count("approval") == 1 and "4,20,000" not in said

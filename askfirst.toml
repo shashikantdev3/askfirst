@@ -17,7 +17,15 @@ store = "memory"                     # "firestore" on Cloud Run
 audit = "memory"                     # "bigquery" on Cloud Run
 bigquery_dataset = "askfirst"
 pending_ttl_seconds = 60
+voice_number = "noisy"               # voice confirm needs the number on the screen: noisy, always, off
 
 [demo]
-session_time_limit_seconds = 600
-max_sessions_per_hour = 30
+# Judges and guests have their own codes (ASKFIRST_DEMO_CODE, ASKFIRST_GUEST_CODE, never in the repo)
+# and their own limits, so guests cannot use up the judges' sessions. See app/quota.py.
+session_time_limit_seconds = 600     # judges, one session
+max_sessions_per_hour = 30           # judges, this instance
+judge_sessions_per_day = 25          # all instances, counted in Firestore
+guest_session_limit_seconds = 240
+guest_sessions_per_hour = 5
+guest_sessions_per_day = 8
+video_url = "https://youtu.be/sAUZYYAJTRc"

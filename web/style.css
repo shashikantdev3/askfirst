@@ -144,3 +144,66 @@ table.approvals th, table.approvals td { text-align: left; padding: .55rem .5rem
   .readback { font-size: .9rem; margin: .35rem 0; }
 }
 .case-summary { margin: .4rem 0 0; padding: .45rem .6rem; background: #f7faf9; border-radius: 6px; font-size: .85rem; }
+
+.wrap.narrow { max-width: 640px; }
+button:disabled { opacity: .6; cursor: progress; }
+button.linkish { background: none; border: 0; padding: 0; color: var(--accent); font-size: .85rem;
+  text-decoration: underline; }
+/* Things to say, matching the steps in the README. */
+.try { display: flex; flex-wrap: wrap; gap: .4rem; padding: .5rem 0; align-items: center; }
+.try span { font-size: .75rem; color: var(--muted); width: 100%; }
+.try button { font-size: .82rem; padding: .4rem .7rem; border-radius: 999px; text-align: left;
+  background: #f2faf8; border: 1px solid #bfe3dc; color: var(--ink); }
+.try:not(:has(button:not([hidden]))) { display: none; }
+/* Shop-floor mode */
+.switch { display: flex; align-items: center; gap: .6rem; cursor: pointer; color: var(--ink); }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch .track { flex: none; width: 38px; height: 22px; border-radius: 999px; background: #cfd5dc;
+  position: relative; transition: background .15s; }
+.switch .track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+  border-radius: 50%; background: #fff; transition: transform .15s; }
+.switch input:checked + .track, .switch.on .track { background: var(--accent); }
+.switch input:checked + .track::after, .switch.on .track::after { transform: translateX(16px); }
+.switch input:focus-visible + .track { outline: 3px solid #99d5cc; outline-offset: 1px; }
+.switch small { display: block; color: var(--muted); font-size: .75rem; }
+/* The number only this screen shows */
+.screen-number { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: .1rem .5rem;
+  background: #eaf6f3; border: 1px solid #bfe3dc; border-radius: 10px; padding: .35rem .7rem; margin: .5rem 0;
+  font-size: 1.05rem; }
+.screen-number .digits { font-size: 2.1rem; line-height: 1.15; letter-spacing: .08em; color: var(--accent);
+  font-variant-numeric: tabular-nums; }
+.screen-number small { width: 100%; text-align: center; color: var(--muted); font-size: .72rem; }
+.notice { background: #fdf2e3; color: var(--warn); border-radius: 8px; padding: .45rem .65rem; margin: .5rem 0;
+  font-weight: 600; font-size: .88rem; }
+.audit .o-number { color: var(--bad); font-weight: 600; }
+@media (max-width: 820px) {
+  .card.sheet { max-height: 56vh; }
+  .bar-right .link, .bar-right .linkish { font-size: .78rem; }
+  .transcript { max-height: 46vh; }
+  /* While an action waits, the last lines and the mic stay visible above its card. */
+  body.sheet-open main { padding-bottom: 58vh; }
+  body.sheet-open .conversation { min-height: 0; }
+  body.sheet-open .transcript { max-height: 19vh; }
+  body.sheet-open .try, body.sheet-open.mic-on .typed, body.sheet-open #floor-row, body.sheet-open #level { display: none; }
+}
+/* On a computer the whole conversation, with the mic, fits the window. */
+@media (min-width: 821px) {
+  .conversation { height: calc(100vh - 6.2rem); min-height: 30rem; position: sticky; top: 1rem; }
+  .transcript { max-height: none; min-height: 0; }
+}
+/* Wide screens: the gate log gets its own column next to the conversation. */
+@media (min-width: 1400px) {
+  body.log-open main { max-width: 1560px; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.75fr); }
+  body.log-open .side { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
+  body.log-open .side > * { grid-column: 1; }
+  body.log-open #debug { grid-column: 2; grid-row: 1 / span 6; }
+  body.log-open .audit { max-height: 72vh; }
+}
+/* How long the reply took, on every spoken reply */
+.reply-time { display: table; margin-top: .35rem; padding: .1rem .5rem; border-radius: 999px; background: #fff;
+  border: 1px solid #bfe3dc; color: var(--accent); font-size: .72rem; font-weight: 600; white-space: nowrap; }
+.case-reason { margin: .4rem 0 0; font-size: .9rem; }
+/* The session clock stays out of the way until the last two minutes. */
+#timer { background: none; padding: 0; color: var(--muted); font-size: .72rem; }
+#timer.warn { background: #fdf2e3; color: var(--warn); padding: .15rem .55rem; font-weight: 600; }
+@media (max-width: 820px) { #timer:not(.soon) { display: none; } }

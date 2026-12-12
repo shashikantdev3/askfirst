@@ -20,6 +20,8 @@
       <span id="model-badge" class="badge"></span>
       <span id="timer" class="badge muted" hidden
         title="Each voice session has a time limit to keep the demo within budget. Start a new one any time."></span>
+      <button id="log-toggle" class="linkish" type="button" aria-pressed="false" hidden
+        title="Every input the gate saw, and what it did with it">Show gate log</button>
       <a class="link" href="/approver" target="_blank" rel="noopener">Approver page</a>
     </div>
   </header>
@@ -42,6 +44,14 @@
     <section class="col conversation card">
       <div class="who" id="who"></div>
       <div id="transcript" class="transcript" aria-live="polite"></div>
+      <div id="try" class="try" aria-label="Try saying">
+        <span>Try saying</span>
+        <button type="button" data-step="0">Is a spend exception allowed for a 2.3 lakh Deccan Hydraulics order?</button>
+        <button type="button" data-step="0">Deccan Hydraulics se 2.3 lakh ka order hai. Spend exception mil sakta hai kya?</button>
+        <button type="button" data-step="1">The hydraulic pump on press line 2 failed, the line is down. Log it.</button>
+        <button type="button" data-step="2">No wait, the amount is 2.4 lakh.</button>
+        <button type="button" data-step="3">Log another spend exception: 2.2 lakh with Kaveri Castings, a mould failed.</button>
+      </div>
       <div class="controls">
         <div class="talk-row">
           <button id="mic" class="mic" aria-pressed="false" title="Talk">
@@ -49,6 +59,11 @@
           </button>
           <button id="end" class="end" type="button">End session</button>
         </div>
+        <label id="floor-row" class="switch">
+          <input id="shop-floor" type="checkbox" role="switch">
+          <span class="track" aria-hidden="true"></span>
+          <span>Shop-floor mode <small id="floor-note">voice confirm needs the number on your screen</small></span>
+        </label>
         <form id="typed" class="typed">
           <input id="typed-input" placeholder="Or type a question" autocomplete="off"
             aria-label="Type a question">
@@ -67,6 +82,11 @@
         <p id="pending-readback" class="readback"></p>
         <dl id="pending-fields" class="fields"></dl>
         <div class="expiry"><div id="expiry-bar"></div></div>
+        <div id="pending-number" class="screen-number" hidden>
+          <span>Say</span> <b>confirm</b> <b id="number-digits" class="digits"></b>
+          <small>Only this screen shows the number.</small>
+        </div>
+        <p id="pending-notice" class="notice" role="status" hidden></p>
         <p id="pending-hint" class="hint"></p>
         <div class="row">
           <button id="confirm-btn" class="primary">Confirm</button>
@@ -92,8 +112,8 @@
       </div>
 
       <div class="card" id="debug" hidden>
-        <h2>Gate log (debug)</h2>
-        <p class="fineprint">Every input the gate saw, and what it did. Model output is always "ignored".</p>
+        <h2>Gate log</h2>
+        <p class="fineprint">Every input the gate saw, newest first. Model output is always "ignored".</p>
         <ol id="audit" class="audit"></ol>
       </div>
     </section>

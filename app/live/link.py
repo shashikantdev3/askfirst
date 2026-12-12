@@ -68,11 +68,13 @@ class SessionSpec:
     system_prompt: str
     tools: dict[str, Callable[..., Any]] = field(default_factory=dict)
     vocabulary: list[str] = field(default_factory=list)
+    own_turns: bool = False  # our server marks where the user's turns start and end
 
 
 class ModelLink(Protocol):
     async def send_audio(self, pcm16k: bytes) -> None: ...
     async def send_text(self, text: str) -> None: ...
+    async def mark_turn(self, started: bool) -> None: ...  # only with own_turns
     def events(self) -> AsyncIterator[LinkEvent]: ...
     async def close(self) -> None: ...
 

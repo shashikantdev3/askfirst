@@ -343,4 +343,6 @@ def test_needs_approver_note_names_reason_and_person(directory):
         justification="Line stops", clause_id="PRC-4.2",
     )  # fmt: skip
     note = directory.escalation_note("E103", ActionKind.LOG_SPEND_EXCEPTION, f)
-    assert "PRC-4.4" in note and "Kavita Shah" in note and "E202" in note
+    assert "PRC-4.4" in note.for_model and "E202" in note.for_model
+    assert "PRC-4.4" in note.for_user and "Kavita Shah" in note.for_user
+    assert "E202" not in note.for_user

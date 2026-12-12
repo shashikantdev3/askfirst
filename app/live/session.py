@@ -24,11 +24,13 @@ import time
 from array import array
 from collections import deque
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 from app.config import load_settings
 from app.gate.actions import FIELD_MODELS, ActionKind
 from app.gate.gate import ConfirmationGate, GateResult, Outcome
+from app.gate.utterance import Reply, detect_language, parse_reply
 from app.live.link import (
     AgentAudio,
     AgentTranscript,
@@ -41,6 +43,7 @@ from app.live.link import (
     Usage,
     UserTranscript,
 )
+from app.live.noise_gate import NoiseGate
 from app.live.prompt import SERVER_PREFIX, TYPED_PREFIX, build_instruction
 from app.policy.directory import Directory
 from app.policy.search import ClauseIndex
@@ -61,7 +64,34 @@ ECHO_TAIL_SECONDS = 0.7  # a speaker's echo and the room keep going a little aft
 RECENT_AGENT_SECONDS = 45.0  # how far back an echo is compared with the agent's speech
 LEVEL_UTTERANCE_LEAD = 2.0  # the transcript's first words arrive after the speech starts
 LEVEL_BACKGROUND = (8.0, 2.5)  # background window: from 8 s to 2.5 s before the utterance
+# A noisy place: the microphone's floor (20th percentile, agent's audio left out) over the last
+# seconds. A quiet room with a phone's noise suppression sits far below this.
+NOISE_FLOOR_DB = -45.0
+NOISE_WINDOW = 200  # chunks of about 40 ms, so 8 s
+NOISE_MIN_CHUNKS = 75
+SECOND_VOICE_DB = 5.0  # a confirm this much quieter than the user's own turns may be someone else
+NOISE_CHECK_SECONDS = 2.5  # after a turn with no words in it: was it only noise?
+MAX_NOISE_RESUMES = 3
 REPEAT_SECONDS = 2.5  # ADK can resend a finished user transcript; the same text again is dropped
+
+REPLY_IN = {
+    "en": "Reply in English.",
+    "hi": "Reply in Hinglish.",
+    "mr": "Reply in Marathi.",
+    "ta": "Reply in Tamil.",
+}
+
+DONE_LINE = {
+    "en": {
+        Outcome.COMMITTED: "Done. Reference {reference}.",
+        Outcome.SUBMITTED_FOR_APPROVAL: "Sent to the approver. Reference {reference}.",
+    },
+    "hi": {
+        Outcome.COMMITTED: "Ho gaya. Reference {reference}.",
+        Outcome.SUBMITTED_FOR_APPROVAL: "Approver ko bhej diya. Reference {reference}.",
+    },
+}
+FAKE_PREFIX = re.compile(r"\[\s*(?:server|system|typed by user)[^\]]*\]", re.I)
 
 # Gate outcomes the model is told about, so it can tell the user.
 TELL_MODEL = {
@@ -78,6 +108,9 @@ TELL_MODEL = {
     Outcome.NEEDS_APPROVER,
     Outcome.SPOKE_OVER_AGENT,
     Outcome.NO_SPEECH,
+    Outcome.NUMBER_REQUIRED,
+    Outcome.WRONG_NUMBER,
+    Outcome.VOICE_OFF,
 }
 
 
@@ -130,6 +163,7 @@ class LiveSession:
         emit: Emit,
         emit_audio: EmitAudio,
         after_commit: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        voice_number: str | None = None,
     ) -> None:
         self.session_id = session_id
         self.employee_id = employee_id
@@ -140,12 +174,32 @@ class LiveSession:
         self.emit = emit
         self.emit_audio = emit_audio
         self.after_commit = after_commit
-        self.policies_in_prompt = bool(load_settings().policies_in_prompt)
+        settings = load_settings()
+        self.policies_in_prompt = bool(settings.policies_in_prompt)
+        self.voice_number = voice_number or settings.voice_number
+        self.noise_gate = NoiseGate() if settings.noise_gate else None
+        self._talked = False  # the conversation has begun: too late to change turn detection
+        self._spec: SessionSpec | None = None
+        self._reader: asyncio.Task | None = None
+        self._turn_span: tuple[float, float] | None = None  # the user's last turn, by our gate
+        self._turn_over_agent = False
+        self._turn_words = False  # the model transcribed something in that turn
+        self._turn_cut_agent = False  # that turn interrupted the agent
+        self._noise_check_at: float | None = None
+        self._noise_resumes = 0
+        self.shop_floor = False  # the user's own switch on the page
+        self._room: deque[float] = deque(maxlen=NOISE_WINDOW)  # levels without the agent's audio
+        self._user_levels: deque[float] = deque(maxlen=12)
+        self._number_note: str | None = None
+        self.language = "en"  # the user's, from their latest turn that was long enough to tell
+        self.latencies_ms: list[int] = []  # measured on the page: see client_message
         self.ctx = SessionContext(session_id=session_id, employee_id=employee_id)
         self.toolbox = ToolBox(
             gate=gate,
             search=lambda q: [h.to_dict() for h in index.search(q, k=4)],
             lookup_employee=directory.employee_view,
+            number_required=lambda: self.number_reason() is not None,
+            language=self.user_language,
         )
         self.link: ModelLink | None = None
         self._user_buf = ""
@@ -175,6 +229,7 @@ class LiveSession:
                 query: What to look for, in plain words, including key facts.
             """
             result = session.toolbox.dispatch(session.ctx, "search_policy", {"query": query})
+            result["reply_language"] = session.reply_in()
             session._last_search = result["clauses"]
             await session.emit({"type": "clauses", "query": query, "clauses": result["clauses"]})
             return result
@@ -183,7 +238,7 @@ class LiveSession:
             """Look up an employee: role, approval limit, exception ceiling, reporting line.
 
             Args:
-                employee_id: Employee id such as E201. Empty means the current user.
+                employee_id: Employee id such as E999. Empty means the current user.
             """
             return session.toolbox.dispatch(
                 session.ctx, "get_employee", {"employee_id": employee_id or None}
@@ -206,12 +261,14 @@ class LiveSession:
 
             Args:
                 action: One of log_spend_exception, file_compliance_ticket, request_approval.
-                clause_id: The policy clause the action relies on, for example PRC-4.2.
+                clause_id: The policy clause the action relies on, for example PRC-6.1.
                 vendor: Exact vendor name (log_spend_exception).
-                amount_inr: Amount in rupees as a whole number, for example 230000.
+                amount_inr: Amount in rupees as a whole number, for example 75000.
                 category: Optional. The server fills it from the vendor or the clause.
-                justification: Why the exception is needed (log_spend_exception).
-                summary: What happened (file_compliance_ticket) or the case (request_approval).
+                justification: Why the exception is needed, in at most 10 words
+                    (log_spend_exception).
+                summary: What happened (file_compliance_ticket), or what is needed and why
+                    (request_approval). Facts only: no limits, clauses or rules.
                 severity: low, medium or high (file_compliance_ticket).
                 approver_id: Employee id of the approver (request_approval).
                 subject: Short subject line (request_approval).
@@ -227,7 +284,8 @@ class LiveSession:
                 "approver_id": approver_id,
                 "subject": subject,
             }
-            return await session.propose(action, given)
+            out = await session.propose(action, given)
+            return out | {"reply_language": session.reply_in()}
 
         return {
             "search_policy": search_policy,
@@ -253,13 +311,12 @@ class LiveSession:
                 self._awaiting_read_back = out["action_id"]
                 self._said_since_propose = 0
             await self.emit({"type": "pending", "pending": self._card(pending)})
-        else:
+        elif out["status"] != str(Outcome.ALREADY_COMMITTED):
             await self.emit(
                 {
                     "type": "gate",
                     "outcome": out["status"],
-                    "message": out["instruction"],
-                    "errors": out.get("errors"),
+                    "message": self.toolbox.last.user_text,
                 }
             )
         return out
@@ -267,7 +324,9 @@ class LiveSession:
     def _card(self, pending) -> dict[str, Any]:
         if not pending:
             return {}
-        d = pending.to_dict()
+        # The only place the number on the screen leaves the server: the user's own card.
+        d = pending.public_dict()
+        d["screen_number"] = pending.screen_number if pending.state.is_open else None
         d["seconds_left"] = max(0, round(pending.expires_at - self.gate.clock()))
         d["voice_ready"] = pending.state.value == "read_back"
         return d
@@ -281,24 +340,52 @@ class LiveSession:
             + [e["name"] for e in self.directory.employees.values()]
             + ["lakh", "crore", "spend exception", "compliance ticket"]
         )
-        spec = SessionSpec(
+        self._spec = SessionSpec(
             session_id=self.session_id,
             employee=view,
             system_prompt=build_instruction(view, include_policies=self.policies_in_prompt),
             tools=self.tools(),
             vocabulary=vocabulary,
         )
-        self.link = await self.link_factory(spec)
+        self.link = await self.link_factory(self._spec)
 
     async def run(self) -> None:
         """Consume model events until the link closes."""
-        assert self.link is not None
-        async for event in self.link.events():
+        link = None
+        while self.link is not link:  # a second time only after use_own_turns()
+            link = self.link
+            self._reader = asyncio.create_task(self._read(link))
+            try:
+                await asyncio.wait([self._reader])
+            finally:
+                self._reader.cancel()  # also when run() itself is cancelled
+
+    async def _read(self, link: ModelLink) -> None:
+        async for event in link.events():
+            if link is not self.link:
+                return
             try:
                 await self._on_event(event)
             except Exception:  # keep the conversation alive; the gate state is already safe
                 log.exception("error handling %r", event)
                 await self.emit({"type": "error", "message": "internal error"})
+
+    async def use_own_turns(self, own: bool = True) -> None:
+        """A noisy place, before the first turn: start the model session again with our server
+        marking the user's turns (or, in babble, without that). Once people are talking the
+        session is never restarted."""
+        if not self.noise_gate or self._talked or not self._spec:
+            return
+        if own == self.noise_gate.own_turns or (own and not self.noise_gate.steady):
+            return
+        old = self.link
+        self._spec = replace(self._spec, own_turns=own)
+        self.noise_gate.own_turns = own
+        self.link = await self.link_factory(self._spec)
+        if old:
+            await old.close()
+        if self._reader:
+            self._reader.cancel()  # the old session can take seconds to end; do not wait for it
 
     async def close(self) -> None:
         if self.link:
@@ -308,26 +395,169 @@ class LiveSession:
     # ------------------------------------------------------------------ from the client
 
     async def client_audio(self, pcm16k: bytes) -> None:
-        self._levels.append((self.clock(), level_db(pcm16k)))
-        if self.link:
+        now, level = self.clock(), level_db(pcm16k)
+        self._levels.append((now, level))
+        if now > self.agent_audio_until + ECHO_TAIL_SECONDS:
+            self._room.append(level)
+            if len(self._levels) % 25 == 0 or len(self._levels) == self._levels.maxlen:
+                await self._update_number_rule()
+        if not self.link:
+            return
+        if not self.noise_gate:
             await self.link.send_audio(pcm16k)
+            return
+        if self.noise_gate.noisy and self.noise_gate.judged:
+            # Until the first turn: own turns in steady noise, the model's detection in babble.
+            await self.use_own_turns(self.noise_gate.steady)
+        chunks, turn = self.noise_gate.push(pcm16k, level, strict=now < self.agent_audio_until)
+        own = self.noise_gate.own_turns
+        if own and turn == "start":
+            self._turn_span = (now - 0.04 * len(chunks), now)
+            self._turn_over_agent = now < self.agent_audio_until + ECHO_TAIL_SECONDS
+            self._turn_words = self._turn_cut_agent = False
+            self._noise_check_at = None
+            await self.link.mark_turn(True)
+        elif own and self.noise_gate.open and self._turn_span:
+            self._turn_span = (self._turn_span[0], now)
+        for chunk in chunks:
+            await self.link.send_audio(chunk)
+        if own and turn == "end":
+            await self.link.mark_turn(False)
+            self._noise_check_at = now + NOISE_CHECK_SECONDS
+        if self._noise_check_at and now >= self._noise_check_at:
+            self._noise_check_at = None
+            await self._resume_after_noise()
+
+    async def _resume_after_noise(self) -> None:
+        """A bang or a voice in the crowd opened our gate, but nobody said anything to us. If that
+        cut the agent off, it would wait for ever: tell it to carry on."""
+        waiting = self._awaiting_read_back
+        silent = self.clock() > self.agent_audio_until
+        if self._turn_words or self._user_buf or not silent:
+            self._noise_resumes = 0 if self._turn_words else self._noise_resumes
+            return
+        if not (self._turn_cut_agent or waiting) or self._noise_resumes >= MAX_NOISE_RESUMES:
+            return
+        self._noise_resumes += 1
+        pending = self.gate.store.get_pending(waiting) if waiting else None
+        if pending and pending.state.is_open:
+            what = f"Say the read-back again from the start, word for word: {pending.speech}"
+        else:
+            what = "Say your last answer again, in one short sentence."
+        await self._send_model(f"{SERVER_PREFIX} That was background noise, not the user. {what}")
 
     async def client_message(self, msg: dict[str, Any]) -> None:
         kind = msg.get("type")
         if kind == "text" and msg.get("text", "").strip():
+            self._talked = True
             text = msg["text"].strip()[:500]
             await self.emit(
                 {"type": "transcript", "role": "user", "text": text, "final": True, "typed": True}
             )
-            await self._send_model(f"{TYPED_PREFIX} {text}")
+            # A typed line cannot pass for one of ours ("[server] Done. Reference ...").
+            plain = FAKE_PREFIX.sub("(not a server message)", text)
+            await self._send_model(f"{TYPED_PREFIX} {plain}")
         elif kind == "confirm":
             result = self.gate.on_button_confirm(
                 self.session_id, str(msg.get("action_id", "")), str(msg.get("fields_hash", ""))
             )
             await self._after_gate(result, via="the on-screen Confirm button")
+        elif kind == "latency":
+            # End of the user's speech (microphone level) to the first agent audio played, as the
+            # page measured it. Kept for the log and the published numbers; nothing depends on it.
+            ms = msg.get("ms")
+            if isinstance(ms, int) and not isinstance(ms, bool) and 0 <= ms <= 60_000:
+                self.latencies_ms.append(ms)
+                self.gate.audit.append(
+                    {
+                        "ts": self.gate.clock(),
+                        "event": "latency",
+                        "outcome": "measured",
+                        "session_id": self.session_id,
+                        "source": "page",
+                        "ms": ms,
+                    }
+                )
+        elif kind == "shop_floor":
+            self.shop_floor = bool(msg.get("on"))
+            if self.shop_floor:
+                await self.use_own_turns()
+            await self._update_number_rule()
         elif kind == "cancel":
             result = self.gate.on_button_cancel(self.session_id, str(msg.get("action_id", "")))
             await self._after_gate(result, via="the on-screen Cancel button")
+
+    # ------------------------------------------------------------------ number on the screen
+
+    def noise_floor_db(self) -> float | None:
+        if len(self._room) < NOISE_MIN_CHUNKS:
+            return None
+        ordered = sorted(self._room)
+        return ordered[len(ordered) // 5]
+
+    def number_reason(self) -> str | None:
+        """Why a voice confirm needs the number on the screen right now. None: it does not."""
+        if self.voice_number == "off":
+            return None
+        if self.voice_number == "always":
+            return "always on"
+        if self.shop_floor:
+            return "shop-floor mode"
+        floor = self.noise_floor_db()
+        return "background noise" if floor is not None and floor > NOISE_FLOOR_DB else None
+
+    async def _update_number_rule(self) -> None:
+        """Tell the page when the rule changes, and upgrade an action that is already waiting."""
+        reason = self.number_reason()
+        if reason != self._number_note:
+            self._number_note = reason
+            await self.emit({"type": "voice_number", "on": reason is not None, "reason": reason})
+        if reason:
+            await self._require_number(reason)
+
+    async def _require_number(self, reason: str) -> None:
+        pending = self.gate.store.open_pending(self.session_id)
+        if pending and self.gate.require_number(self.session_id, pending.action_id, reason):
+            await self.emit(
+                {
+                    "type": "pending",
+                    "pending": self._card(self.gate.store.get_pending(pending.action_id)),
+                }
+            )
+
+    def user_language(self) -> str:
+        """The language for the next read-back. A tool call can arrive before the transcript of
+        the turn that caused it is final, so the unfinished part counts too."""
+        return detect_language(self._user_buf) or self.language
+
+    def reply_in(self) -> str:
+        return REPLY_IN.get(self.user_language(), REPLY_IN["en"])
+
+    def done_line(self, result: GateResult) -> str:
+        """After a commit the agent says one short line, written here, in the user's language."""
+        lines = DONE_LINE.get(self.user_language(), {})
+        if result.outcome not in lines:
+            return self.reply_in()
+        return f'Say only: "{lines[result.outcome].format(reference=result.reference)}"'
+
+    def _utterance_db(self, started: float | None) -> float | None:
+        if started is None:
+            return None
+        levels = [d for t, d in self._levels if t >= started - LEVEL_UTTERANCE_LEAD]
+        return _p90(levels) if len(levels) >= 5 else None
+
+    async def _check_second_voice(self, text: str, level: float | None) -> None:
+        """A confirm much quieter than the user's own turns may be someone else in the room."""
+        if level is None:
+            return
+        reply, number = parse_reply(text)
+        if reply is Reply.CONFIRM and self.voice_number == "noisy" and self._user_levels:
+            usual = sorted(self._user_levels)[len(self._user_levels) // 2]
+            if level < usual - SECOND_VOICE_DB:
+                await self._require_number("a quieter second voice")
+                return
+        if len(text.split()) >= 3 or number:
+            self._user_levels.append(level)
 
     # ------------------------------------------------------------------ from the model
 
@@ -344,6 +574,8 @@ class LiveSession:
 
     async def _on_event(self, event) -> None:
         self._last_event = self.clock()
+        if isinstance(event, UserTranscript | AgentTranscript | AgentAudio):
+            self._talked = True
         self._turn_open = not isinstance(event, TurnComplete | Usage)
         match event:
             case AgentAudio(data=data):
@@ -352,6 +584,10 @@ class LiveSession:
                 self.agent_audio_until = max(now, self.agent_audio_until) + seconds
                 await self.emit_audio(data)
             case UserTranscript(text=text, finished=finished):
+                if text:
+                    self._turn_words = True
+                    if self.noise_gate and self.noise_gate.own_turns:
+                        self.noise_gate.learn_user()
                 if not self._user_buf and text:
                     self._user_started = self.clock()
                 self._user_buf = merge_fragment(self._user_buf, text or "", finished)
@@ -395,6 +631,13 @@ class LiveSession:
                 # The client drops its queued audio on this event.
                 self.agent_audio_until = min(self.agent_audio_until, self.clock())
                 await self._flush_agent()
+                # The user cut the read-back short, so it has not been given: the action stays
+                # unconfirmable until a whole read-back has been spoken.
+                self._said_since_propose = 0
+                self._turn_cut_agent = True
+                if not (self.noise_gate and self.noise_gate.own_turns):
+                    self._turn_words = bool(self._user_buf)
+                    self._noise_check_at = self.clock() + NOISE_CHECK_SECONDS + 1
                 await self.emit({"type": "interrupted"})
             case Usage(data=data):
                 await self.emit({"type": "usage", "usage": data})
@@ -413,13 +656,24 @@ class LiveSession:
             return None
         now = self.clock()
         far, near = LEVEL_BACKGROUND
-        utterance = [d for t, d in self._levels if started - LEVEL_UTTERANCE_LEAD <= t <= now]
-        background = [d for t, d in self._levels if started - far <= t < started - near]
+        begin, end = started - LEVEL_UTTERANCE_LEAD, now
+        before, after = started - far, started - near
+        middle = False
+        if self._turn_span and started - self._turn_span[1] < 6.0:
+            # Our own gate heard this turn: its times are exact, however late the transcript is.
+            begin, end = self._turn_span
+            before, after = begin - (far - near), begin
+            middle = True  # the gate has already checked the rise; a bang is not the background
+        utterance = [d for t, d in self._levels if begin <= t <= end]
+        background = [d for t, d in self._levels if before <= t < after]
         if len(utterance) < 5 or len(background) < 10:
             return None
-        return _p90(utterance) - _p90(background)
+        usual = sorted(background)[len(background) // 2] if middle else _p90(background)
+        return _p90(utterance) - usual
 
     def began_during_agent_audio(self, started: float | None) -> bool:
+        if started is not None and self._turn_span and started - self._turn_span[1] < 6.0:
+            return self._turn_over_agent  # when they spoke, not when it was written down
         return started is not None and started < self.agent_audio_until + ECHO_TAIL_SECONDS
 
     async def _flush_user(self) -> None:
@@ -432,6 +686,8 @@ class LiveSession:
         if text == last_text and now - last_at < REPEAT_SECONDS:
             return  # the same turn delivered twice, not the user speaking twice
         self._last_user = (now, text)
+        self.language = detect_language(text) or self.language
+        await self._check_second_voice(text, self._utterance_db(started))
         result = self.gate.on_user_transcript(
             self.session_id,
             text,
@@ -469,7 +725,7 @@ class LiveSession:
                 {
                     "type": "gate",
                     "outcome": str(result.outcome),
-                    "message": "Echo of the agent's own voice. Ignored.",
+                    "message": result.user_text,
                     "via": via,
                 }
             )
@@ -480,7 +736,7 @@ class LiveSession:
         event = {
             "type": "gate",
             "outcome": str(result.outcome),
-            "message": result.message,
+            "message": result.user_text,
             "reference": result.reference,
             "via": via,
         }
@@ -492,7 +748,10 @@ class LiveSession:
             event["record"] = self.gate.store.get_record(result.reference)
         await self.emit(event)
         if result.outcome in TELL_MODEL:
-            await self._send_model(f"{SERVER_PREFIX} ({via}) {result.message}")
+            # One word, "confirm", does not tell the language: say which one the user speaks.
+            await self._send_model(
+                f"{SERVER_PREFIX} ({via}) {result.message} {self.done_line(result)}"
+            )
 
     async def _send_model(self, text: str) -> None:
         if self.link:

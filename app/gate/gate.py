@@ -15,26 +15,30 @@ There is no confirm tool for the model. See tests/test_confirmation_gate.py.
 
 from __future__ import annotations
 
+import secrets
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 
 from app.gate.actions import (
     BASE_TIER,
     FIELD_MODELS,
+    NUMBER_ENDING,
+    VOICE_ENDING,
     ActionKind,
     SpendExceptionFields,
     Tier,
     fields_hash,
     read_back,
+    speech_text,
 )
 from app.gate.store import ActionStore, AuditSink, PendingAction, PendingState
-from app.gate.utterance import Reply, classify, echo_score, is_echo
+from app.gate.utterance import Reply, echo_score, is_echo, parse_reply
 
 
 class Source(StrEnum):
@@ -68,19 +72,68 @@ class Outcome(StrEnum):
     ECHO = "echo"  # the "user" utterance is a copy of the agent's own speech: dropped silently
     SPOKE_OVER_AGENT = "spoke_over_agent"  # a confirm heard while the agent's audio was playing
     NO_SPEECH = "no_speech"  # a confirm transcribed, but the microphone shows no speech for it
+    NUMBER_REQUIRED = "number_required"  # a confirm without the number on the user's screen
+    WRONG_NUMBER = "wrong_number"  # a confirm with another number: a new number is shown
+    VOICE_OFF = "voice_off"  # too many wrong numbers: only the button confirms this action
+
+
+# What the page shows for each outcome. The messages in this file are for the model ("ask the user
+# to ..."), so they never reach the page.
+USER_TEXT = {
+    Outcome.PROPOSED: "",
+    Outcome.IGNORED: "",
+    Outcome.HELD: "",
+    Outcome.INVALID: "A detail is missing or unclear, so nothing was saved yet.",
+    Outcome.NEEDS_APPROVER: "This needs an approver. Nothing was saved.",
+    Outcome.COMMITTED: "Saved. Reference {reference}.",
+    Outcome.SUBMITTED_FOR_APPROVAL: "Reference {reference}. It is not approved yet: the approver "
+    "decides on the approver page.",
+    Outcome.ALREADY_COMMITTED: "Already done. Reference {reference}.",
+    Outcome.CANCELLED: "Cancelled. Nothing was saved.",
+    Outcome.REASK: 'Not saved yet. Say "confirm" to go ahead, or cancel.',
+    Outcome.NOT_COMMITTED: "Not saved. Say what to change, or confirm.",
+    Outcome.EXPIRED: "This action has expired. Nothing was saved.",
+    Outcome.NO_PENDING: "No action is waiting, so nothing was saved.",
+    Outcome.NOT_READ_BACK: "Not saved yet. Listen to the read-back first.",
+    Outcome.STALE_CONFIRM: "The details changed after they were shown, so nothing was saved. "
+    "Check the new ones.",
+    Outcome.APPROVED: "Request {reference} approved.",
+    Outcome.REJECTED: "Request {reference} rejected.",
+    Outcome.FORBIDDEN: "Only the named approver can decide this.",
+    Outcome.ECHO: "The assistant heard its own voice and ignored it.",
+    Outcome.SPOKE_OVER_AGENT: "That came while the assistant was speaking. Please say it again.",
+    Outcome.NO_SPEECH: "Not clear above the background noise. Say it again, or press Confirm.",
+    Outcome.NUMBER_REQUIRED: 'Heard "confirm" without the number. Not accepted.',
+    Outcome.WRONG_NUMBER: "That was not the number. There is a new one.",
+    Outcome.VOICE_OFF: "Voice confirm is off for this action. Press Confirm instead.",
+}
+OWN_REQUEST = "Nobody can approve their own request (clause PRC-2.6). Nothing was saved."
+
+
+class Escalation(NamedTuple):
+    """Why a person has to approve: one text for the model, one for the page."""
+
+    for_model: str
+    for_user: str
 
 
 @dataclass(frozen=True)
 class GateResult:
     outcome: Outcome
-    message: str  # what the agent should tell the user (fed back to the model as a tool or
-    # system message); the UI shows the structured fields
+    message: str  # for the model only: what it should tell the user
+    card: str | None = None  # the page's own text, when the outcome's standard one is not enough
     action_id: str | None = None
     reference: str | None = None
     read_back: str | None = None
     fields_hash: str | None = None
     pending: dict[str, Any] | None = None
     errors: list[str] | None = None
+    speech: str | None = None  # the read-back as the agent should say it
+
+    @property
+    def user_text(self) -> str:
+        text = self.card if self.card is not None else USER_TEXT[self.outcome]
+        return text.format(reference=self.reference or "")
 
     @property
     def committed(self) -> bool:
@@ -107,6 +160,24 @@ def default_tier_rule(kind: ActionKind, fields: Any, employee: dict[str, Any] | 
 
 
 MIN_SPEECH_MARGIN_DB = 3.0  # a spoken confirm must rise this much above the background noise
+JUST_DONE_SECONDS = 30.0  # the model sometimes prepares again what it has just seen committed
+MAX_WRONG_NUMBERS = 2  # then voice confirm is off for that action
+NUMBER_DIGITS = "23456789"
+
+
+def new_screen_number(previous: str | None = None) -> str:
+    """Two different digits from 2 to 9, so no teens and no 13/30 style mishearings."""
+    while True:
+        a, b = secrets.choice(NUMBER_DIGITS), secrets.choice(NUMBER_DIGITS)
+        if a != b and a + b != previous:
+            return a + b
+
+
+def _ask_for(pending: PendingAction) -> str:
+    """What the agent may ask for. It is never told the number itself."""
+    return (
+        "say confirm and the number on their screen" if pending.number_required else "say confirm"
+    )
 
 
 class ConfirmationGate:
@@ -118,7 +189,7 @@ class ConfirmationGate:
         get_employee: EmployeeLookup = lambda _id: None,
         tier_rule: TierRule = default_tier_rule,
         known_names: Callable[[str], bool] = lambda _name: True,
-        escalation_note: Callable[[str, ActionKind, Any], str | None] = lambda *_a: None,
+        escalation_note: Callable[[str, ActionKind, Any], Escalation | None] = lambda *_a: None,
         ttl_seconds: float = 60.0,
         max_reasks: int = 1,
         clock: Callable[[], float] = time.time,
@@ -132,6 +203,14 @@ class ConfirmationGate:
         self.ttl = ttl_seconds
         self.max_reasks = max_reasks
         self.clock = clock
+        # (session, what was done) -> (when, reference), to stop an accidental second copy
+        self._just_done: dict[tuple, tuple[float, str]] = {}
+
+    @staticmethod
+    def _what(session_id: str, kind: ActionKind, fields: dict[str, Any]) -> tuple:
+        """The same action in other words: the model rewrites the reason and the summary."""
+        same = ("vendor", "amount_inr", "approver_id", "clause_id")
+        return (session_id, str(kind), *(fields.get(k) for k in same))
 
     # ------------------------------------------------------------------ helpers
 
@@ -169,8 +248,9 @@ class ConfirmationGate:
             message=message,
             action_id=p.action_id if p else None,
             read_back=p.read_back if p else None,
+            speech=p.speech if p else None,
             fields_hash=p.fields_hash if p else None,
-            pending=p.to_dict() if p else None,
+            pending=p.public_dict() if p else None,
             **kw,
         )
 
@@ -185,9 +265,22 @@ class ConfirmationGate:
     # ------------------------------------------------------------------ propose
 
     def propose(
-        self, session_id: str, employee_id: str, kind: str, raw_fields: dict[str, Any]
+        self,
+        session_id: str,
+        employee_id: str,
+        kind: str,
+        raw_fields: dict[str, Any],
+        *,
+        number_required: bool = False,
+        language: str = "en",
     ) -> GateResult:
-        """Called by the propose_action tool. Stores a pending action. Never commits."""
+        """Called by the propose_action tool. Stores a pending action. Never commits.
+
+        number_required: a voice confirm must carry the number shown on the user's card. The
+        server decides this, not the model.
+        language: the user's, as the server heard it. The read-back exists in English and in
+        Hindi/Hinglish; any other language gets English.
+        """
         try:
             action_kind = ActionKind(kind)
         except ValueError:
@@ -241,6 +334,7 @@ class ConfirmationGate:
                 Outcome.INVALID,
                 "Nothing was stored: nobody may approve their own request (clause PRC-2.6). "
                 "Send it to the next approver up the reporting line.",
+                card=OWN_REQUEST,
                 errors=["approver is the requester"],
             )
         employee = self.get_employee(employee_id)
@@ -262,13 +356,39 @@ class ConfirmationGate:
                 Outcome.NEEDS_APPROVER,
                 "This is above what the user can confirm. Nothing was stored. Explain why, and "
                 "offer to send it to the right approver with request_approval."
-                + (f" {note}" if note else ""),
+                + (f" {note.for_model}" if note else ""),
+                card=note.for_user if note else None,
                 fields_hash=digest,
             )
 
+        done_at, reference = self._just_done.get(
+            self._what(session_id, action_kind, fields.model_dump(mode="json")), (0.0, "")
+        )
+        if reference and self.clock() - done_at < JUST_DONE_SECONDS:
+            self._log(
+                "propose",
+                Outcome.ALREADY_COMMITTED,
+                session_id=session_id,
+                source=Source.MODEL_TOOL,
+                kind=action_kind,
+                reference=reference,
+                reason="the same action was done a moment ago",
+            )
+            return GateResult(
+                Outcome.ALREADY_COMMITTED,
+                f"This was done a moment ago, reference {reference}. Nothing new was prepared. "
+                "Tell the user the reference if you have not yet, then stop.",
+                reference=reference,
+            )
+
         previous = self._current(session_id)
+        corrects = previous.fields if previous and previous.kind is action_kind else None
         if previous:
-            if previous.fields_hash == digest and previous.kind is action_kind:
+            if (
+                previous.fields_hash == digest
+                and previous.kind is action_kind
+                and previous.state is PendingState.READ_BACK
+            ):
                 # Same action proposed again: keep it, the read-back still stands.
                 return self._result(
                     Outcome.PROPOSED,
@@ -288,6 +408,12 @@ class ConfirmationGate:
         names = {getattr(fields, n) for n in ("vendor",) if hasattr(fields, n)}
         spell_names = frozenset(n for n in names if not self.known_names(n))
         now = self.clock()
+        wording = dict(
+            spell_names=spell_names,
+            people=self._people(fields),
+            ending=NUMBER_ENDING if number_required else VOICE_ENDING,
+            language=language,
+        )
         pending = PendingAction(
             action_id=f"PA-{uuid.uuid4().hex[:10]}",
             session_id=session_id,
@@ -296,11 +422,13 @@ class ConfirmationGate:
             fields=fields.model_dump(mode="json"),
             fields_hash=digest,
             tier=tier,
-            read_back=read_back(
-                action_kind, fields, spell_names=spell_names, people=self._people(fields)
-            ),
+            read_back=read_back(action_kind, fields, **wording),
+            speech=speech_text(action_kind, fields, changed_from=corrects, **wording),
+            language=language,
             created_at=now,
             expires_at=now + self.ttl,
+            number_required=number_required,
+            screen_number=new_screen_number() if number_required else None,
         )
         self.store.save_pending(pending)
         self._log(
@@ -313,12 +441,13 @@ class ConfirmationGate:
             fields_hash=digest,
             tier=tier,
             employee_id=employee_id,
+            number_required=number_required,
         )
         return self._result(
             Outcome.PROPOSED,
             "Nothing is done yet. Read this back to the user word for word, then stop and wait. "
             "Do not say it is done; only the server can commit it after the user says confirm: "
-            + pending.read_back,
+            + (pending.speech or pending.read_back),
             pending,
         )
 
@@ -327,7 +456,10 @@ class ConfirmationGate:
         if not pending or pending.action_id != action_id:
             return GateResult(Outcome.NO_PENDING, "No open action to mark as read back.")
         if pending.state is PendingState.PROPOSED:
-            pending = self.store.set_state(action_id, PendingState.READ_BACK)
+            # The user's time to answer starts when they have heard the whole read-back.
+            pending = self.store.set_state(
+                action_id, PendingState.READ_BACK, expires_at=self.clock() + self.ttl
+            )
             self._log(
                 "read_back",
                 Outcome.HELD,
@@ -336,6 +468,25 @@ class ConfirmationGate:
                 action_id=action_id,
             )
         return self._result(Outcome.HELD, "Waiting for the user.", pending)
+
+    def require_number(self, session_id: str, action_id: str, reason: str) -> bool:
+        """Switch the number on for an action that is already waiting (the place became noisy, or
+        the user turned on shop-floor mode). It is never switched off again for that action."""
+        pending = self._current(session_id)
+        if not pending or pending.action_id != action_id or pending.number_required:
+            return False
+        self.store.set_state(
+            action_id, pending.state, number_required=True, screen_number=new_screen_number()
+        )
+        self._log(
+            "number_on",
+            Outcome.HELD,
+            session_id=session_id,
+            source=Source.SERVER,
+            action_id=action_id,
+            reason=reason,
+        )
+        return True
 
     # ------------------------------------------------------------------ inputs
 
@@ -375,9 +526,15 @@ class ConfirmationGate:
         said rose above the background just before it (None when there is no audio to measure).
         Transcription can produce "confirm" from steady noise alone; a confirm with no rise in
         level is not accepted, and the agent asks again.
+
+        The number on the screen: when the pending action requires it, a confirm must carry the
+        number shown on the user's card. Neither the agent nor a bystander nor noise can know it,
+        so the right number is stronger evidence than the two checks above and replaces them.
         """
         pending = self._current(session_id)
-        reference = " ".join([agent_speech or "", pending.read_back if pending else ""])
+        reference = " ".join(
+            [agent_speech or ""] + ([pending.read_back, pending.speech or ""] if pending else [])
+        )
         if is_echo(text, reference):
             self._log(
                 "echo",
@@ -390,10 +547,17 @@ class ConfirmationGate:
                 text=text[:200],
             )
             return GateResult(Outcome.ECHO, "")
-        reply = classify(text)
+        reply, number = parse_reply(text)
+        needs_number = bool(pending and pending.number_required)
+        if reply is Reply.CONFIRM and number and not needs_number:
+            reply = Reply.AMBIGUOUS  # "confirm 47" when no number was asked for: ask again
+        knows_number = bool(
+            needs_number and not pending.voice_off and number == pending.screen_number
+        )
         if (
             reply is Reply.CONFIRM
             and pending
+            and not knows_number
             and speech_margin_db is not None
             and speech_margin_db < MIN_SPEECH_MARGIN_DB
         ):
@@ -410,10 +574,10 @@ class ConfirmationGate:
             return self._result(
                 Outcome.NO_SPEECH,
                 "Not committed: I could not hear a clear confirm over the background noise. Ask "
-                "the user to say confirm again, closer to the phone, or to press Confirm.",
+                f"the user to {_ask_for(pending)}, closer to the phone, or to press Confirm.",
                 pending,
             )
-        if reply is Reply.CONFIRM and pending and during_agent_audio:
+        if reply is Reply.CONFIRM and pending and during_agent_audio and not knows_number:
             self._log(
                 "echo",
                 Outcome.IGNORED,
@@ -427,7 +591,7 @@ class ConfirmationGate:
             return self._result(
                 Outcome.SPOKE_OVER_AGENT,
                 "Not committed: that confirm came while you were still speaking, so it could be "
-                "your own voice. Ask the user to say confirm again now.",
+                f"your own voice. Ask the user to {_ask_for(pending)} again now.",
                 pending,
             )
         if not pending:
@@ -468,7 +632,13 @@ class ConfirmationGate:
                     "Not committed: the read-back has not been given yet. Read it back first.",
                     pending,
                 )
+            if needs_number and not knows_number:
+                return self._number_refused(pending, number, text)
             return self._commit(pending, Source.USER_AUDIO, utterance=text)
+
+        if needs_number and number and reply is Reply.UNRELATED:
+            # Only the number, without the word confirm: ask for both, without using up a try.
+            return self._number_refused(pending, None, text)
 
         if reply is Reply.CANCEL:
             p = self.store.set_state(pending.action_id, PendingState.CANCELLED)
@@ -497,7 +667,10 @@ class ConfirmationGate:
             self._log("user_reply", Outcome.REASK, **log)
             return self._result(
                 Outcome.REASK,
-                "Not committed. Ask once: 'Please say confirm to go ahead, or cancel.'",
+                "Not committed. Ask once: 'Please say confirm and the number on your screen, or "
+                "cancel.'"
+                if needs_number
+                else "Not committed. Ask once: 'Please say confirm to go ahead, or cancel.'",
                 p,
             )
 
@@ -508,6 +681,59 @@ class ConfirmationGate:
             "Not committed. If the user changed a detail, call propose_action again with the "
             "corrected fields and read the new version back.",
             pending,
+        )
+
+    def _number_refused(self, pending: PendingAction, said: str | None, text: str) -> GateResult:
+        """A voice confirm without the right number on the screen. Never commits."""
+        log = dict(
+            session_id=pending.session_id,
+            source=Source.USER_AUDIO,
+            action_id=pending.action_id,
+            text=text[:200],
+        )
+        press = "Ask the user to press the Confirm button on their screen instead."
+        if pending.voice_off:
+            self._log("number", Outcome.VOICE_OFF, reason="voice confirm is off", **log)
+            return self._result(
+                Outcome.VOICE_OFF,
+                f"Not committed: voice confirm is off for this action. {press}",
+                pending,
+            )
+        if said is None or len(said) < 2:
+            # No number, or noise swallowed half of it: not a wrong guess, so no try is used up.
+            self._log(
+                "number",
+                Outcome.NUMBER_REQUIRED,
+                reason="only half a number was heard"
+                if said
+                else "no number: the speaker may not see this screen",
+                **log,
+            )
+            return self._result(
+                Outcome.NUMBER_REQUIRED,
+                "Not committed: that had no number. Ask the user to say confirm and the number on "
+                "their screen.",
+                pending,
+            )
+        tries = pending.number_tries + 1
+        off = tries >= MAX_WRONG_NUMBERS
+        p = self.store.set_state(
+            pending.action_id,
+            pending.state,
+            number_tries=tries,
+            voice_off=off,
+            screen_number=None if off else new_screen_number(pending.screen_number),
+        )
+        outcome = Outcome.VOICE_OFF if off else Outcome.WRONG_NUMBER
+        self._log("number", outcome, reason=f"wrong number, try {tries}", **log)
+        return self._result(
+            outcome,
+            "Not committed: wrong number again, so voice confirm is off for this action and the "
+            f"number on their screen is gone. {press}"
+            if off
+            else "Not committed: that was not the number shown, so there is a new one. Ask "
+            "the user to say confirm and the number on their screen.",
+            p,
         )
 
     def on_button_confirm(self, session_id: str, action_id: str, fields_hash_: str) -> GateResult:
@@ -611,6 +837,12 @@ class ConfirmationGate:
         outcome = Outcome.SUBMITTED_FOR_APPROVAL if is_request else Outcome.COMMITTED
         if not created:
             outcome = Outcome.ALREADY_COMMITTED
+        fresh = {k: v for k, v in self._just_done.items() if now - v[0] < JUST_DONE_SECONDS}
+        self._just_done = fresh
+        self._just_done[self._what(pending.session_id, pending.kind, pending.fields)] = (
+            now,
+            reference,
+        )
         self._log("commit", outcome, reference=reference, utterance=utterance, **log)
         committed = self.store.get_pending(pending.action_id)
         message = (
@@ -658,11 +890,16 @@ class ConfirmationGate:
                 reason="requester cannot approve their own request",
             )
             return GateResult(
-                Outcome.FORBIDDEN, "Nobody may approve their own request (clause PRC-2.6)."
+                Outcome.FORBIDDEN,
+                "Nobody may approve their own request (clause PRC-2.6).",
+                card="Nobody can approve their own request (clause PRC-2.6).",
             )
         if record["status"] != "awaiting_approver":
             return GateResult(
-                Outcome.ALREADY_COMMITTED, f"Already {record['status']}.", reference=reference
+                Outcome.ALREADY_COMMITTED,
+                f"Already {record['status']}.",
+                card=f"Already {record['status']}.",
+                reference=reference,
             )
         status = "approved" if approve else "rejected"
         self.store.update_record(

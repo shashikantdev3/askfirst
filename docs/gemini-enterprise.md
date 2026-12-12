@@ -4,7 +4,7 @@ The text channel is one ADK agent (`app/agents/enterprise.py`, packaged in `agen
 
 ## 1. Deploy to Agent Engine (operator, about 10 minutes, no console clicks)
 
-Costs: Agent Compute USD 0.085 per vCPU-hour and Agent Memory USD 0.009 per GiB-hour while a request runs; idle time between prompts is not billed ([pricing](https://cloud.google.com/products/gemini-enterprise-agent-platform/pricing), checked 5 Dec 2026). Plus the model tokens of each question.
+Costs: Agent Compute USD 0.085 per vCPU-hour and Agent Memory USD 0.009 per GiB-hour while a request runs ([pricing](https://cloud.google.com/products/gemini-enterprise-agent-platform/pricing), checked 5 Dec 2026). Google's guide says idle time is not billed while minimum instances are in Preview; we have not confirmed that on the bill, so the agent is set to 0 idle instances. The first prompt after a quiet spell is therefore slower. Plus the model tokens of each question.
 
 ```powershell
 uv sync --extra dev --extra cloud --extra eval --extra agent

@@ -2,7 +2,12 @@
   "display_name": "AskFirst policy agent",
   "description": "Answers Larkspur Components policy questions with clause ids, asks for missing facts, prepares actions that the user confirms on the AskFirst page, and escalates to a named approver. Fictional company, synthetic data.",
   "service_account": "askfirst-run@askfirst-hack2skill.iam.gserviceaccount.com",
+  "min_instances": 0,
   "max_instances": 1,
+  "resource_limits": {
+    "cpu": "1",
+    "memory": "2Gi"
+  },
   "env_vars": {
     "ASKFIRST_PROJECT": "askfirst-hack2skill",
     "ASKFIRST_STORE": "firestore",

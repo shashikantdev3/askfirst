@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from typing import Any, Protocol
 
 from app.gate.numbers import format_inr, rupees_in_words
@@ -19,12 +20,24 @@ log = logging.getLogger(__name__)
 
 INSTRUCTION = """\
 You write the case summary an approver reads before deciding. Use only the facts in the JSON
-you are given: the request, the requester, the clauses. Write 2 or 3 plain sentences, under 70
-words: who asks for what and why, the amount in lakh and digits, which clause sends it to this
-approver and why the requester cannot decide it alone, and any risk flag (high-risk vendor,
-unapproved vendor, exceptions already used, EU personal data). Do not recommend approving or
+you are given: the request, the requester, the vendor. Write 1 or 2 plain sentences, under 50
+words: who asks, for what, the amount in lakh and digits, and what happened. The page already
+tells the approver which rule sends the case to them, so never mention limits, ceilings, clauses,
+how many exceptions were used, or why an approver is needed. Do not recommend approving or
 rejecting. Do not invent facts. If a fact is missing, leave it out. Refer to people by name
 or as "they", never "he" or "she"."""
+
+RULE_TALK = re.compile(
+    r"\b(?:limits?|ceiling|quota|threshold|exceed\w*|already used|risk flag|cannot decide|quarter"
+    r"|clause|(?:PRC|DSH|TRV)[ -]?\d)\b",
+    re.I,
+)
+
+
+def about_the_rule(text: str) -> bool:
+    """True when a summary explains the rule itself. The server writes that line, from the
+    register; a model's version once told an approver a wrong reason and a wrong count."""
+    return bool(RULE_TALK.search(text or ""))
 
 
 class Summariser(Protocol):
@@ -36,26 +49,15 @@ class Summariser(Protocol):
 def build_case(
     record: dict[str, Any],
     requester: dict[str, Any] | None,
-    clauses: list[dict[str, Any]],
     vendor: dict[str, Any] | None,
 ) -> dict[str, Any]:
     return {
         "reference": record["reference"],
-        "request": record["fields"],
-        "requester": {
-            k: (requester or {}).get(k)
-            for k in (
-                "id",
-                "name",
-                "title",
-                "role",
-                "approval_limit_inr",
-                "exception_ceiling_inr",
-                "exceptions_used_this_quarter",
-            )
+        "request": {
+            k: v for k, v in record["fields"].items() if k not in ("clause_id", "approver_id")
         },
-        "vendor": vendor,
-        "clauses": clauses,
+        "requester": {k: (requester or {}).get(k) for k in ("id", "name", "title")},
+        "vendor": {k: (vendor or {}).get(k) for k in ("name", "category", "risk", "status")},
     }
 
 
@@ -78,27 +80,12 @@ class TemplateSummariser:
         req, who = case["request"], case["requester"]
         amount = req.get("amount_inr")
         money = f" for {rupees_in_words(amount)} (Rs {format_inr(amount)})" if amount else ""
-        first = f"{who.get('name') or 'The requester'} asks{money}: {req['subject']}."
-        why = ""
-        if amount and who.get("exception_ceiling_inr"):
-            if amount > who["exception_ceiling_inr"]:
-                why = (
-                    f" That is above their exception ceiling of Rs "
-                    f"{format_inr(who['exception_ceiling_inr'])}, so clause "
-                    f"{req['clause_id']} sends it to an approver."
-                )
-            else:
-                why = f" Clause {req['clause_id']} requires an approver for this case."
-        else:
-            why = f" Clause {req['clause_id']} requires an approver for this case."
-        flags = []
+        subject = str(req["subject"]).rstrip(". ")
+        text = f"{who.get('name') or 'The requester'} asks{money}: {subject}."
         vendor = case.get("vendor") or {}
         if vendor.get("risk") == "high":
-            flags.append(f"{vendor['name']} is flagged high risk")
-        if (who.get("exceptions_used_this_quarter") or 0) >= 2:
-            flags.append("the requester has used both spend exceptions this quarter")
-        risk = f" Flags: {'; '.join(flags)}." if flags else ""
-        return first + why + risk
+            text += f" {vendor['name']} is a high-risk vendor."
+        return text
 
 
 class GeminiSummariser:

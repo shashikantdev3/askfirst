@@ -403,6 +403,7 @@ def test_confirm_needs_a_rise_in_microphone_level():
         async with Harness(RuleBrain()) as h:
             now = [1000.0]
             h.session.clock = lambda: now[0]
+            h.session.voice_number = "off"  # this rule alone; see test_screen_number.py
             await h.say(EXCEPTION)
             for _ in range(200):  # 8 s of steady background noise, 40 ms chunks
                 now[0] += 0.04

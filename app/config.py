@@ -42,8 +42,16 @@ class Settings:
     audit: str = "memory"  # "memory" or "bigquery"
     bigquery_dataset: str = "askfirst"
     pending_ttl_seconds: float = 60.0
-    demo_access_code: str = ""
+    noise_gate: int = 1  # 1: in a noisy place, our server hears the user's turns (noise_gate.py)
+    voice_number: str = "noisy"  # number on the screen: "noisy", "always" or "off"
+    demo_access_code: str = ""  # the judges' code
+    guest_access_code: str = ""  # optional, for everyone else; empty: no guests
     session_time_limit_seconds: int = 600
+    guest_session_limit_seconds: int = 240
+    judge_sessions_per_day: int = 25
+    guest_sessions_per_day: int = 8
+    guest_sessions_per_hour: int = 5
+    video_url: str = ""  # shown when the demo cannot start a session
     max_sessions_per_hour: int = 30
     extra: dict = field(default_factory=dict)
 
@@ -64,8 +72,16 @@ _ENV = {
     "audit": "ASKFIRST_AUDIT",
     "bigquery_dataset": "ASKFIRST_BQ_DATASET",
     "pending_ttl_seconds": "ASKFIRST_PENDING_TTL",
+    "noise_gate": "ASKFIRST_NOISE_GATE",
+    "voice_number": "ASKFIRST_VOICE_NUMBER",
     "demo_access_code": "ASKFIRST_DEMO_CODE",
+    "guest_access_code": "ASKFIRST_GUEST_CODE",
     "session_time_limit_seconds": "ASKFIRST_SESSION_LIMIT",
+    "guest_session_limit_seconds": "ASKFIRST_GUEST_SESSION_LIMIT",
+    "judge_sessions_per_day": "ASKFIRST_JUDGE_SESSIONS_PER_DAY",
+    "guest_sessions_per_day": "ASKFIRST_GUEST_SESSIONS_PER_DAY",
+    "guest_sessions_per_hour": "ASKFIRST_GUEST_SESSIONS_PER_HOUR",
+    "video_url": "ASKFIRST_VIDEO_URL",
     "max_sessions_per_hour": "ASKFIRST_MAX_SESSIONS_PER_HOUR",
 }
 
