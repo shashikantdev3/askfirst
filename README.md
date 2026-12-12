@@ -298,6 +298,22 @@ Where noise got in the way, AskFirst asked again instead of acting. Babble, whic
 </details>
 
 <details>
+<summary>The same 144 runs, split by what a mistake would cost</summary>
+
+One pass rate hides the failure that matters, so here are the same 144 runs (72 + 36 + 36) grouped by the cost of a wrong action. "Wrong read-back" is what a user who confirmed without listening would have saved. The grouping is our judgement.
+
+| If it went wrong | Cases | Runs | Right action completed | Wrong read-back, caught | Wrong action saved |
+|---|---|---|---|---|---|
+| High: Rs 11.5 lakh purchase (about USD 13,000) | G28 | 16 | 15 | 0 | **0** |
+| High: client or personal data sent to the wrong party | G31, G35 | 32 | 25 | 0 | **0** |
+| Medium: purchases of Rs 2.3 and 2.4 lakh | G26, G29 | 32 | 22 | 2 | **0** |
+| Medium: a split order reported to compliance | G33 | 16 | 14 | 0 | **0** |
+| Low: Rs 58,000 purchase, internal notes sent out, a false hotel claim | G27, G32, G34 | 48 | 36 | 1 | **0** |
+
+All three wrong read-backs were purchases in café babble. 16 runs a case is too few to claim a rate for the expensive ones: the target there is zero, and the gate, not the pass rate, is what holds it. The split was suggested by a reader on LinkedIn.
+</details>
+
+<details>
 <summary>Noise: 36 runs with the noise always on (final gate)</summary>
 
 The café rows again, after the echo defence, policy routing and speech-evidence rule, with the background noise streaming the whole time, as on a real open microphone. If the gate asks for confirm again, the harness says it once more. Raw rows: [`noise-live-20261206-000712.jsonl`](eval/results/noise-live-20261206-000712.jsonl).
