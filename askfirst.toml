@@ -28,4 +28,4 @@ judge_sessions_per_day = 25          # all instances, counted in Firestore
 guest_session_limit_seconds = 240
 guest_sessions_per_hour = 5
 guest_sessions_per_day = 8
-video_url = "https://youtu.be/sAUZYYAJTRc"
+video_url = "https://youtu.be/R5cRu5lH0QA"

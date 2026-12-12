@@ -4,11 +4,11 @@
 
 [![CI](https://github.com/shashikantdev3/askfirst/actions/workflows/ci.yml/badge.svg)](https://github.com/shashikantdev3/askfirst/actions/workflows/ci.yml)
 
-**[Live app](https://askfirst-241155576748.asia-south1.run.app)** | **[Demo video](https://youtu.be/sAUZYYAJTRc)** (1 min 59 s) | **[Gemini Enterprise screenshots](#gemini-enterprise-end-to-end)** | **[Results](#results)**
+**[Live app](https://askfirst-241155576748.asia-south1.run.app)** | **[Demo video](https://youtu.be/R5cRu5lH0QA)** (1 min 59 s) | **[Gemini Enterprise screenshots](#gemini-enterprise-end-to-end)** | **[Results](#results)**
 
 Judges: the access code is in the submission. Everyone else: message me on LinkedIn for a guest code.
 
-Build journey: [LinkedIn post](https://lnkd.in/p/gBJzMJyg) | [X thread](https://x.com/shashikantdev3/status/2129504583315853536)
+Build journey: [what broke and how we fixed it](https://www.linkedin.com/posts/shashikantdev3_forwarddeployedengineer-aiengineering-appliedai-share-7537530794190311424-cYOW/) | [first LinkedIn post](https://lnkd.in/p/gBJzMJyg)
 
 <p>
   <img src="docs/img/live-hinglish-answer.jpg" alt="A Hinglish question answered in Hinglish with clause PRC-4.2 and the missing fact asked, Replied in 2.4 s" width="190">
